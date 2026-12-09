@@ -70,6 +70,7 @@ fn install_chrome_css() {
     let css = r#"
         .lumen-tab { padding: 5px 8px; border-radius: 6px; }
         .lumen-tab.lumen-active-tab { background-color: @theme_selected_bg_color; color: @theme_selected_fg_color; border: 1px solid @theme_selected_bg_color; font-weight: 600; }
+        .lumen-tab-close { padding: 4px 7px; color: @theme_fg_color; }
         #private-indicator { color: @warning_color; font-weight: 700; padding: 0 6px; }
         entry:focus { border: 2px solid @theme_selected_bg_color; }
     "#;
@@ -1467,6 +1468,8 @@ fn add_tab(browser: &Rc<RefCell<Browser>>, url: String) {
     tab_button.style_context().add_class("lumen-tab");
     tab_button.set_size_request(120, -1);
     let close_button = gtk::Button::with_label("×");
+    close_button.style_context().add_class("lumen-tab-close");
+    close_button.set_size_request(28, -1);
     close_button.set_tooltip_text(Some("Close tab"));
     if let Some(accessible) = close_button.accessible() {
         accessible.set_name("Close tab");
@@ -1515,6 +1518,8 @@ fn add_metadata_tab(browser: &Rc<RefCell<Browser>>, mut state: TabState) {
     tab_button.style_context().add_class("lumen-tab");
     tab_button.set_size_request(120, -1);
     let close_button = gtk::Button::with_label("×");
+    close_button.style_context().add_class("lumen-tab-close");
+    close_button.set_size_request(28, -1);
     close_button.set_tooltip_text(Some("Close tab"));
     if let Some(accessible) = close_button.accessible() {
         accessible.set_name("Close tab");
