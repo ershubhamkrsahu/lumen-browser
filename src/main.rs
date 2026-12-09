@@ -67,17 +67,34 @@ fn main() -> wry::Result<()> {
     content.set_vexpand(true);
     content.set_hexpand(true);
     root.pack_start(&content, true, true, 0);
+    let session = load_session().unwrap_or_else(|| SessionState::new(fixture_url("page-a.html")));
+    let active_index = session.active.min(session.tabs.len().saturating_sub(1));
+    let active_state = session.tabs.get(active_index).cloned();
+    let mut session = session;
+    if active_index < session.tabs.len() && active_index != 0 {
+        let active = session.tabs.remove(active_index);
+        session.tabs.insert(0, active);
+        session.active = 0;
+    }
+    let active_id = active_state.as_ref().map(|state| state.id).unwrap_or(1);
+    let active_url = active_state
+        .map(|state| state.url)
+        .unwrap_or_else(|| fixture_url("page-a.html"));
+    let restored_background = session.tabs.iter().skip(1).cloned().collect::<Vec<_>>();
     let browser = Rc::new(RefCell::new(Browser {
         tabs: Vec::new(),
-        session: SessionState::new(fixture_url("page-a.html")),
+        session,
         active_id: None,
-        next_id: 1,
+        next_id: active_id,
         tab_bar,
         content,
         address,
         status,
     }));
-    add_tab(&browser, fixture_url("page-a.html"));
+    add_tab(&browser, active_url);
+    for state in restored_background {
+        add_metadata_tab(&browser, state);
+    }
     wire_chrome(&browser, back, forward, reload, go, new_tab, discard);
     event_loop.run(move |event, _, control_flow| {
         *control_flow =
@@ -186,6 +203,33 @@ fn add_tab(browser: &Rc<RefCell<Browser>>, url: String) {
     switch_tab(browser, id);
 }
 
+fn add_metadata_tab(browser: &Rc<RefCell<Browser>>, mut state: TabState) {
+    state.residency = TabResidency::RestoredUnloaded;
+    let id = state.id;
+    let tab_button = gtk::Button::with_label(&format!("{}  ×", state.title));
+    let close_button = gtk::Button::with_label("×");
+    let tab_container = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    tab_container.pack_start(&tab_button, false, false, 0);
+    tab_container.pack_start(&close_button, false, false, 0);
+    {
+        let mut app = browser.borrow_mut();
+        app.next_id = app.next_id.max(id.saturating_add(1));
+        app.tab_bar.pack_start(&tab_container, false, false, 0);
+        app.tabs.push(Tab {
+            id,
+            state,
+            view: None,
+            tab_button: tab_button.clone(),
+            tab_container: tab_container.clone(),
+        });
+    }
+    browser.borrow().tab_bar.show_all();
+    let app = Rc::clone(browser);
+    tab_button.connect_clicked(move |_| switch_tab(&app, id));
+    let app = Rc::clone(browser);
+    close_button.connect_clicked(move |_| close_tab(&app, id));
+}
+
 fn switch_tab(browser: &Rc<RefCell<Browser>>, id: u64) {
     let needs_materialization = browser
         .borrow()
@@ -210,12 +254,18 @@ fn switch_tab(browser: &Rc<RefCell<Browser>>, id: u64) {
             tab.view = Some(view);
             tab.state.residency = TabResidency::Live;
         }
+        if let Some(tab) = app.session.tabs.iter_mut().find(|tab| tab.id == id) {
+            tab.residency = TabResidency::Live;
+        }
     }
     let mut app = browser.borrow_mut();
     if !app.tabs.iter().any(|tab| tab.id == id) {
         return;
     }
     app.active_id = Some(id);
+    if let Some(index) = app.session.tabs.iter().position(|tab| tab.id == id) {
+        app.session.active = index;
+    }
     let active_url = app
         .tabs
         .iter()
@@ -231,6 +281,7 @@ fn switch_tab(browser: &Rc<RefCell<Browser>>, id: u64) {
     }
     app.address.set_text(&active_url);
     app.status.set_text(&format!("Active tab {}", id));
+    persist_session(&app);
 }
 
 fn build_view(browser: &Rc<RefCell<Browser>>, id: u64, url: &str, content: &gtk::Fixed) -> WebView {
@@ -377,4 +428,13 @@ fn persist_session(browser: &Browser) {
         let _ = std::fs::create_dir_all(parent);
     }
     let _ = save_session_atomic(&path, &browser.session);
+}
+
+fn load_session() -> Option<SessionState> {
+    let path = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+        .join("lumen-browser-session.json");
+    let input = std::fs::read_to_string(path).ok()?;
+    lumen_browser::decode_session(&input).ok()
 }
