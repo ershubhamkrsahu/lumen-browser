@@ -21,6 +21,12 @@ pub struct Preferences {
     pub sidebar_collapsed: bool,
     #[serde(default)]
     pub sidebar_hover: bool,
+    #[serde(default = "default_sidebar_width")]
+    pub sidebar_width: u16,
+    #[serde(default)]
+    pub address_hover: bool,
+    #[serde(default)]
+    pub transparency: bool,
     #[serde(default = "default_density")]
     pub density: String,
 }
@@ -44,6 +50,9 @@ fn default_sidebar_side() -> String {
 fn default_density() -> String {
     "comfortable".into()
 }
+fn default_sidebar_width() -> u16 {
+    240
+}
 
 impl Default for Preferences {
     fn default() -> Self {
@@ -56,6 +65,9 @@ impl Default for Preferences {
             sidebar_side: default_sidebar_side(),
             sidebar_collapsed: false,
             sidebar_hover: false,
+            sidebar_width: default_sidebar_width(),
+            address_hover: false,
+            transparency: false,
             density: default_density(),
         }
     }
@@ -282,6 +294,35 @@ mod preference_tests {
         assert_eq!(data.preferences.theme, "system");
         assert_eq!(data.preferences.layout, "vertical");
         assert_eq!(data.preferences.density, "comfortable");
+        assert_eq!(data.preferences.sidebar_width, 240);
+        assert!(!data.preferences.address_hover);
+        assert!(!data.preferences.transparency);
+    }
+
+    #[test]
+    fn appearance_preferences_survive_profile_round_trip() {
+        let mut data = PersistentData::from_session(SessionState::new("about:blank"));
+        data.preferences.theme = "light".into();
+        data.preferences.accent = "#22C55E".into();
+        data.preferences.sidebar_side = "right".into();
+        data.preferences.sidebar_collapsed = true;
+        data.preferences.sidebar_hover = true;
+        data.preferences.sidebar_width = 312;
+        data.preferences.address_hover = true;
+        data.preferences.transparency = true;
+        data.preferences.density = "compact".into();
+
+        let saved = encode_data(&data).expect("serialize profile");
+        let restored = decode_data(&saved).expect("restore profile");
+        assert_eq!(restored.preferences.theme, "light");
+        assert_eq!(restored.preferences.accent, "#22C55E");
+        assert_eq!(restored.preferences.sidebar_side, "right");
+        assert!(restored.preferences.sidebar_collapsed);
+        assert!(restored.preferences.sidebar_hover);
+        assert_eq!(restored.preferences.sidebar_width, 312);
+        assert!(restored.preferences.address_hover);
+        assert!(restored.preferences.transparency);
+        assert_eq!(restored.preferences.density, "compact");
     }
 }
 

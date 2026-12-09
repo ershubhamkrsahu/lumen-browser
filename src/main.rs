@@ -59,6 +59,10 @@ struct Browser {
     shell_views: Option<Rc<RefCell<Vec<WebView>>>>,
     settings_host: Option<gtk::Box>,
     settings_open: bool,
+    chrome_focused: bool,
+    chrome_popup_open: bool,
+    main_menu: Option<gtk::Popover>,
+    native_controls: Option<gtk::Box>,
 }
 
 struct ReactChrome {
@@ -74,9 +78,69 @@ fn icon_button(icon: &str, label: &str) -> gtk::Button {
     button
 }
 
+fn apply_native_controls_theme(controls: &gtk::Box, preferences: &Preferences) {
+    let context = controls.style_context();
+    for theme in ["system", "system-light", "system-dark", "light", "dark"] {
+        context.remove_class(&format!("lumen-{theme}"));
+    }
+    if preferences.theme == "system" {
+        let system_dark = gtk::Settings::default()
+            .map(|settings| {
+                let name = settings.gtk_theme_name().unwrap_or_default();
+                settings.is_gtk_application_prefer_dark_theme()
+                    || name.to_ascii_lowercase().contains("dark")
+            })
+            .unwrap_or(false);
+        context.add_class(if system_dark {
+            "lumen-system-dark"
+        } else {
+            "lumen-system-light"
+        });
+    } else {
+        context.add_class(&format!("lumen-{}", preferences.theme));
+    }
+    if preferences.transparency {
+        context.add_class("lumen-translucent");
+    } else {
+        context.remove_class("lumen-translucent");
+    }
+}
+
+fn trace_shell_pointer(view: &WebView) {
+    if std::env::var_os("LUMEN_TRACE_POINTER").is_none() {
+        return;
+    }
+    view.webview()
+        .add_events(gtk::gdk::EventMask::BUTTON_PRESS_MASK);
+    view.webview().connect_button_press_event(|_, event| {
+        eprintln!(
+            "POINTER_TRACE stage=gtk-hit button={} x={:.0} y={:.0}",
+            event.button(),
+            event.position().0,
+            event.position().1
+        );
+        gtk::glib::Propagation::Proceed
+    });
+}
+
 fn install_chrome_css() {
     let provider = gtk::CssProvider::new();
     let css = r#"
+        window.lumen-native-window { background-color: transparent; }
+        .lumen-window-controls button { background: transparent; border: none; box-shadow: none; padding: 5px; }
+        .lumen-window-controls button:hover { background: alpha(@theme_fg_color, 0.10); }
+        .lumen-window-controls.lumen-system-dark { background-color: #0C0D0F; color: #8B929E; }
+        .lumen-window-controls.lumen-system-light { background-color: #F4F5F7; color: #5C6470; }
+        .lumen-window-controls.lumen-light { background-color: #F4F5F7; color: #5C6470; }
+        .lumen-window-controls.lumen-dark { background-color: #0C0D0F; color: #8B929E; }
+        .lumen-window-controls.lumen-system-light button { color: #5C6470; }
+        .lumen-window-controls.lumen-system-dark button { color: #8B929E; }
+        .lumen-window-controls.lumen-light button { color: #5C6470; }
+        .lumen-window-controls.lumen-dark button { color: #8B929E; }
+        .lumen-translucent { background-color: alpha(@theme_bg_color, 0.86); background-image: none; }
+        popover.lumen-main-menu { padding: 4px; border-radius: 9px; }
+        popover.lumen-main-menu button { min-height: 30px; padding: 5px 10px; border-radius: 6px; box-shadow: none; }
+        popover.lumen-main-menu button:hover { background-color: alpha(@theme_fg_color, 0.08); }
         .lumen-tab { padding: 5px 8px; border-radius: 6px; }
         .lumen-tab.lumen-active-tab { background-color: @theme_selected_bg_color; color: @theme_selected_fg_color; border: 1px solid @theme_selected_bg_color; font-weight: 600; }
         .lumen-tab-close { padding: 4px 7px; color: @theme_fg_color; }
@@ -113,6 +177,8 @@ fn main() -> wry::Result<()> {
         })
         .unwrap_or_else(|| tao::dpi::LogicalSize::new(1100.0, 760.0));
     let window = WindowBuilder::new()
+        .with_decorations(false)
+        .with_transparent(true)
         .with_title(if std::env::var_os("LUMEN_PRIVATE").is_some() {
             "Lumen Browser — Private"
         } else {
@@ -122,6 +188,10 @@ fn main() -> wry::Result<()> {
         .build(&event_loop)
         .expect("create browser window");
     let root = window.default_vbox().expect("Tao GTK root container");
+    window
+        .gtk_window()
+        .style_context()
+        .add_class("lumen-native-window");
     let chrome = gtk::Box::new(gtk::Orientation::Vertical, 6);
     chrome.set_margin_top(8);
     chrome.set_margin_start(8);
@@ -206,6 +276,10 @@ fn main() -> wry::Result<()> {
         shell_views: None,
         settings_host: None,
         settings_open: false,
+        chrome_focused: false,
+        chrome_popup_open: false,
+        main_menu: None,
+        native_controls: None,
     }));
     add_tab(&browser, active_url);
     for state in restored_background {
@@ -254,11 +328,15 @@ fn main() -> wry::Result<()> {
                 .unwrap_or_default();
             if state.contains(gtk::gdk::ModifierType::CONTROL_MASK) && key == "l" {
                 eprintln!("REACT_SHORTCUT ctrl+l");
+                browser_for_shortcuts.borrow_mut().chrome_focused = true;
                 if let Some(toolbar) = chrome.views.borrow().first() {
                     let _ = toolbar.focus();
-                    let _ = toolbar.evaluate_script(
-                        "(() => { const input=document.querySelector('.omnibox input'); if(input){input.focus(); input.select();} })()",
-                    );
+                        let script = if std::env::var_os("LUMEN_TRACE_POINTER").is_some() {
+                            "(() => { const input=document.querySelector('.omnibox input'); if(input){input.focus(); input.select(); const detail=`active=${document.activeElement===input} selected=${input.selectionStart}:${input.selectionEnd} length=${input.value.length}`; window.ipc?.postMessage(JSON.stringify({kind:'browser-command',command:{type:'pointerTrace',stage:'omnibox-select',detail}}));} else { window.ipc?.postMessage(JSON.stringify({kind:'browser-command',command:{type:'pointerTrace',stage:'omnibox-select',detail:'input-missing'}})); } })()"
+                        } else {
+                            "(() => { const input=document.querySelector('.omnibox input'); if(input){input.focus(); input.select();} })()"
+                        };
+                        let _ = toolbar.evaluate_script(script);
                 }
                 return gtk::glib::Propagation::Stop;
             }
@@ -270,6 +348,14 @@ fn main() -> wry::Result<()> {
         result
     });
     root.show_all();
+    // `show_all` also reveals every WebView packed into the shared page box.
+    // Reapply the active-tab visibility after GTK has realized the tree.
+    let active_tab = browser.borrow().active_id;
+    for tab in &browser.borrow().tabs {
+        if let Some(view) = tab.view.as_ref() {
+            let _ = view.set_visible(Some(tab.id) == active_tab);
+        }
+    }
     if let Some(host) = browser.borrow().settings_host.as_ref() {
         host.hide();
     }
@@ -1739,17 +1825,80 @@ fn install_react_chrome(
     settings_host.set_hexpand(true);
     settings_host.hide();
     content_overlay.add_overlay(&settings_host);
-    let toolbar_host = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    toolbar_host.set_size_request(-1, 56);
+    let toolbar_host = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    toolbar_host.set_size_request(
+        -1,
+        if browser.borrow().preferences.address_hover {
+            8
+        } else {
+            48
+        },
+    );
     toolbar_host.set_hexpand(true);
+    let window_controls = gtk::Box::new(gtk::Orientation::Horizontal, 3);
+    window_controls
+        .style_context()
+        .add_class("lumen-window-controls");
+    window_controls.set_size_request(78, -1);
+    let window = root
+        .toplevel()
+        .and_then(|w| w.downcast::<gtk::Window>().ok());
+    for (icon, tip, action) in [
+        ("window-close-symbolic", "Close window", 0),
+        ("window-minimize-symbolic", "Minimize", 1),
+        ("view-fullscreen-symbolic", "Maximize or restore", 2),
+    ] {
+        let button = icon_button(icon, tip);
+        button.set_relief(gtk::ReliefStyle::None);
+        let win = window.clone();
+        button.connect_clicked(move |_| {
+            if let Some(win) = &win {
+                match action {
+                    0 => win.close(),
+                    1 => win.iconify(),
+                    _ => {
+                        if win.is_maximized() {
+                            win.unmaximize()
+                        } else {
+                            win.maximize()
+                        }
+                    }
+                }
+            }
+        });
+        window_controls.pack_start(&button, false, false, 0);
+    }
+    browser.borrow_mut().native_controls = Some(window_controls.clone());
+    apply_native_controls_theme(&window_controls, &browser.borrow().preferences);
+    toolbar_host.pack_start(&window_controls, false, false, 0);
+    let drag_handle = gtk::EventBox::new();
+    drag_handle.set_tooltip_text(Some("Drag here to move the window"));
+    drag_handle.set_size_request(18, -1);
+    drag_handle.set_visible_window(false);
+    drag_handle.add_events(gtk::gdk::EventMask::BUTTON_PRESS_MASK);
+    if let Some(window) = window {
+        drag_handle.connect_button_press_event(move |_, event| {
+            if event.button() == 1 {
+                window.begin_move_drag(
+                    1,
+                    event.root().0 as i32,
+                    event.root().1 as i32,
+                    event.time(),
+                );
+                return gtk::glib::Propagation::Stop;
+            }
+            gtk::glib::Propagation::Proceed
+        });
+    }
     let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     let sidebar_host = gtk::Box::new(gtk::Orientation::Vertical, 0);
     sidebar_host.set_vexpand(true);
+    let initial_prefs = browser.borrow().preferences.clone();
     sidebar_host.set_size_request(
-        if browser.borrow().preferences.sidebar_collapsed {
+        if initial_prefs.sidebar_collapsed || initial_prefs.layout == "compact" {
             52
         } else {
-            240
+            initial_prefs.sidebar_width as i32
         },
         -1,
     );
@@ -1764,7 +1913,10 @@ fn install_react_chrome(
     root.pack_start(&body, true, true, 0);
     let shell_views = Rc::new(RefCell::new(Vec::<WebView>::new()));
     let toolbar = build_shell_view(browser, &toolbar_host, "toolbar", Rc::clone(&shell_views));
+    toolbar_host.pack_start(&drag_handle, false, false, 0);
+    trace_shell_pointer(&toolbar);
     let sidebar = build_shell_view(browser, &sidebar_host, "sidebar", Rc::clone(&shell_views));
+    trace_shell_pointer(&sidebar);
     let hover_target = Rc::new(std::cell::Cell::new(false));
     let target = hover_target.clone();
     sidebar.webview().connect_enter_notify_event(move |_, _| {
@@ -1783,12 +1935,21 @@ fn install_react_chrome(
             return gtk::glib::ControlFlow::Break;
         };
         let app = app.borrow();
-        let expanded = !app.preferences.sidebar_collapsed || (app.preferences.sidebar_hover && hover_target.get());
-        let target = if expanded { 240 } else { 52 };
+        let expanded = (!app.preferences.sidebar_collapsed && app.preferences.layout != "compact")
+            || (app.preferences.sidebar_hover && hover_target.get());
+        let target = if expanded {
+            app.preferences.sidebar_width as i32
+        } else {
+            52
+        };
         let current = host.width_request();
         if current != target {
             let animated = gtk::Settings::default().is_some_and(|s| s.is_gtk_enable_animations());
-            let next = if animated && (target-current).abs() > 2 { current + ((target-current) as f64 * 0.25).round() as i32 } else { target };
+            let next = if animated && (target - current).abs() > 2 {
+                current + ((target - current) as f64 * 0.25).round() as i32
+            } else {
+                target
+            };
             host.set_size_request(next, -1);
         }
         gtk::glib::ControlFlow::Continue
@@ -1801,6 +1962,59 @@ fn install_react_chrome(
     browser.borrow_mut().shell_views = Some(Rc::clone(&shell_views));
     browser.borrow_mut().settings_host = Some(settings_host);
     broadcast_shell_state(browser, &shell_views);
+    let weak = Rc::downgrade(browser);
+    let popup_state = Rc::new(std::cell::Cell::new(false));
+    toolbar_host.add_events(
+        gtk::gdk::EventMask::ENTER_NOTIFY_MASK | gtk::gdk::EventMask::LEAVE_NOTIFY_MASK,
+    );
+    let enter_state = popup_state.clone();
+    toolbar_host.connect_enter_notify_event(move |_, _| {
+        enter_state.set(true);
+        gtk::glib::Propagation::Proceed
+    });
+    let leave_state = popup_state.clone();
+    toolbar_host.connect_leave_notify_event(move |_, event| {
+        if event.detail() != gtk::gdk::NotifyType::Inferior {
+            leave_state.set(false);
+        }
+        gtk::glib::Propagation::Proceed
+    });
+    let toolbar_weak = toolbar_host.downgrade();
+    let controls_weak = window_controls.downgrade();
+    gtk::glib::timeout_add_local(Duration::from_millis(16), move || {
+        let (Some(app), Some(host), Some(controls)) = (
+            weak.upgrade(),
+            toolbar_weak.upgrade(),
+            controls_weak.upgrade(),
+        ) else {
+            return gtk::glib::ControlFlow::Break;
+        };
+        let app = app.borrow();
+        let visible = !app.preferences.address_hover
+            || popup_state.get()
+            || app.settings_open
+            || app.chrome_focused
+            || app.chrome_popup_open;
+        let target = if visible { 48 } else { 8 };
+        if host.height_request() != target {
+            let current = host.height_request();
+            let animated = gtk::Settings::default().is_some_and(|s| s.is_gtk_enable_animations());
+            let next = if animated && (target - current).abs() > 2 {
+                current + ((target - current) as f64 * 0.25).round() as i32
+            } else {
+                target
+            };
+            host.set_size_request(-1, next);
+        }
+        if controls.is_visible() != visible {
+            if visible {
+                controls.show_all();
+            } else {
+                controls.hide();
+            }
+        }
+        gtk::glib::ControlFlow::Continue
+    });
     Ok(ReactChrome { views: shell_views })
 }
 
@@ -1823,9 +2037,15 @@ fn build_shell_view(
     let app = Rc::clone(browser);
     let views = Rc::clone(&shell_views);
     let focused = chrome != "settings";
+    let pointer_trace_script = if std::env::var_os("LUMEN_TRACE_POINTER").is_some() {
+        r#"document.addEventListener('pointerdown',e=>{window.__lumenPointerAt=Date.now();window.__lumenPointerTarget=e.target?.closest?.('button,input')?.getAttribute('aria-label')||e.target?.textContent?.trim()?.slice(0,40)||e.target?.tagName||'unknown'},true);document.addEventListener('click',()=>{if(window.ipc)window.ipc.postMessage(JSON.stringify({kind:'browser-command',command:{type:'pointerTrace',stage:'dom-click',detail:String(window.__lumenPointerTarget||'unknown')}}))},true);"#
+    } else {
+        ""
+    };
     WebViewBuilder::new()
         .with_focused(focused)
-        .with_transparent(false)
+        .with_transparent(chrome != "page")
+        .with_initialization_script(pointer_trace_script)
         .with_custom_protocol("lumen-shell".into(), move |_id, request| {
             let relative = request.uri().path().trim_start_matches('/').to_string();
             let relative = if relative.is_empty() || relative == "index.html" {
@@ -1865,8 +2085,17 @@ fn build_shell_view(
                 return;
             }
             if let Some(command) = bridge::parse_trusted(request.body(), Some("lumen-shell")) {
+                if let bridge::BrowserCommand::PointerTrace { stage, detail } = &command {
+                    if std::env::var_os("LUMEN_TRACE_POINTER").is_some() {
+                        eprintln!("POINTER_TRACE stage={stage} detail={detail}");
+                    }
+                    return;
+                }
                 if std::env::var_os("LUMEN_TRACE_BRIDGE").is_some() {
                     eprintln!("SHELL_COMMAND {}", request.body());
+                }
+                if std::env::var_os("LUMEN_TRACE_POINTER").is_some() {
+                    eprintln!("POINTER_TRACE stage=rust-command command={command:?}");
                 }
                 apply_shell_command(&app, command);
                 broadcast_shell_state(&app, &views);
@@ -1915,32 +2144,95 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
         }),
         bridge::BrowserCommand::ToggleDevTools => {}
         bridge::BrowserCommand::OpenSettings => show_react_settings(browser),
+        bridge::BrowserCommand::FocusPage => {
+            let active = {
+                let mut app = browser.borrow_mut();
+                app.chrome_focused = false;
+                app.chrome_popup_open = false;
+                app.active_id
+            };
+            if let Some(id) = active {
+                with_tab(browser, id, |tab| {
+                    if let Some(view) = tab.view.as_ref() {
+                        let _ = view.webview().grab_focus();
+                    }
+                });
+            }
+        }
+        bridge::BrowserCommand::SetChromeFocus { focused } => {
+            browser.borrow_mut().chrome_focused = focused
+        }
+        bridge::BrowserCommand::PointerTrace { .. } => {}
         bridge::BrowserCommand::OpenMenu => {
+            let existing_menu = {
+                let app = browser.borrow();
+                app.main_menu
+                    .clone()
+                    .map(|popup| (popup, app.chrome_popup_open))
+            };
+            if let Some((popup, open)) = existing_menu {
+                if open {
+                    popup.popdown();
+                } else {
+                    browser.borrow_mut().chrome_popup_open = true;
+                    popup.popup();
+                }
+                return;
+            }
+            browser.borrow_mut().chrome_popup_open = true;
             let views = browser.borrow().shell_views.clone();
             if let Some(views) = views {
                 let views = views.borrow();
                 if let Some(toolbar) = views.first() {
                     let widget = toolbar.webview();
                     let popup = gtk::Popover::new(Some(&widget));
-                    popup.set_pointing_to(&gtk::gdk::Rectangle::new(widget.allocated_width() - 40, 40, 28, 16));
+                    popup.style_context().add_class("lumen-main-menu");
+                    if browser.borrow().preferences.transparency {
+                        popup.style_context().add_class("lumen-translucent");
+                    }
+                    let app = Rc::downgrade(browser);
+                    popup.connect_closed(move |_| {
+                        if std::env::var_os("LUMEN_TRACE_POINTER").is_some() {
+                            eprintln!("POINTER_TRACE stage=gtk-popover-closed");
+                        }
+                        if let Some(app) = app.upgrade() {
+                            app.borrow_mut().chrome_popup_open = false;
+                        }
+                    });
+                    popup.set_pointing_to(&gtk::gdk::Rectangle::new(
+                        widget.allocated_width() - 40,
+                        40,
+                        28,
+                        16,
+                    ));
                     let items = gtk::Box::new(gtk::Orientation::Vertical, 4);
                     for (label, privacy) in [("Settings", false), ("Privacy & Security", true)] {
                         let button = gtk::Button::with_label(label);
-                        let app = Rc::clone(browser);
+                        let app = Rc::downgrade(browser);
                         let pop = popup.clone();
                         button.connect_clicked(move |_| {
+                            if std::env::var_os("LUMEN_TRACE_POINTER").is_some() {
+                                eprintln!("POINTER_TRACE stage=gtk-action action={label}");
+                            }
                             pop.popdown();
-                            if privacy { show_privacy(&app); } else { show_react_settings(&app); }
-                            notify_shell(&app);
+                            if let Some(app) = app.upgrade() {
+                                if privacy {
+                                    show_privacy(&app);
+                                } else {
+                                    show_react_settings(&app);
+                                }
+                                notify_shell(&app);
+                            }
                         });
                         items.pack_start(&button, false, false, 0);
                     }
                     popup.add(&items);
+                    browser.borrow_mut().main_menu = Some(popup.clone());
                     popup.show_all();
                     popup.popup();
                 }
             }
-        },
+        }
         bridge::BrowserCommand::CloseSettings => close_react_settings(browser),
         bridge::BrowserCommand::SetPreference { key, value } => {
             let changed = {
@@ -1975,7 +2267,23 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
                         .as_bool()
                         .map(|v| app.preferences.sidebar_collapsed = v)
                         .is_some(),
-                    "sidebarHover" => value.as_bool().map(|v| app.preferences.sidebar_hover = v).is_some(),
+                    "sidebarHover" => value
+                        .as_bool()
+                        .map(|v| app.preferences.sidebar_hover = v)
+                        .is_some(),
+                    "sidebarWidth" => value
+                        .as_u64()
+                        .filter(|v| (180..=360).contains(v))
+                        .map(|v| app.preferences.sidebar_width = v as u16)
+                        .is_some(),
+                    "addressHover" => value
+                        .as_bool()
+                        .map(|v| app.preferences.address_hover = v)
+                        .is_some(),
+                    "transparency" => value
+                        .as_bool()
+                        .map(|v| app.preferences.transparency = v)
+                        .is_some(),
                     "density" => value
                         .as_str()
                         .filter(|v| matches!(*v, "compact" | "comfortable"))
@@ -1990,12 +2298,33 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
             };
             if changed {
                 let app = browser.borrow();
+                if let Some(controls) = app.native_controls.as_ref() {
+                    apply_native_controls_theme(controls, &app.preferences);
+                }
                 if let Some(views) = &app.shell_views {
                     if let Some(sidebar) = views.borrow().get(1) {
                         if let Some(host) = sidebar.webview().parent() {
-                            host.set_size_request(if app.preferences.sidebar_collapsed { 52 } else { 240 }, -1);
-                            if let Some(body) = host.parent().and_then(|p| p.downcast::<gtk::Box>().ok()) {
-                                body.reorder_child(&host, if app.preferences.sidebar_side == "right" { 1 } else { 0 });
+                            host.set_size_request(
+                                if app.preferences.sidebar_collapsed
+                                    || app.preferences.layout == "compact"
+                                {
+                                    52
+                                } else {
+                                    app.preferences.sidebar_width as i32
+                                },
+                                -1,
+                            );
+                            if let Some(body) =
+                                host.parent().and_then(|p| p.downcast::<gtk::Box>().ok())
+                            {
+                                body.reorder_child(
+                                    &host,
+                                    if app.preferences.sidebar_side == "right" {
+                                        1
+                                    } else {
+                                        0
+                                    },
+                                );
                             }
                         }
                     }
@@ -2018,6 +2347,9 @@ fn shell_state(browser: &Browser) -> serde_json::Value {
         "isLoading": browser.status.text().contains("Loading"), "isPrivate": browser.private_mode,
         "sidebarCollapsed":browser.preferences.sidebar_collapsed,
         "sidebarHover":browser.preferences.sidebar_hover,
+        "sidebarWidth":browser.preferences.sidebar_width,
+        "addressHover":browser.preferences.address_hover,
+        "transparency":browser.preferences.transparency,
         "layout":browser.preferences.layout,
         "theme":browser.preferences.theme,
         "accent":browser.preferences.accent,
@@ -2147,6 +2479,8 @@ fn build_view(browser: &Rc<RefCell<Browser>>, id: u64, url: &str, content: &gtk:
                         }),
                         bridge::BrowserCommand::ToggleDevTools => {}
                         bridge::BrowserCommand::OpenSettings | bridge::BrowserCommand::CloseSettings | bridge::BrowserCommand::OpenMenu => {}
+                        bridge::BrowserCommand::FocusPage | bridge::BrowserCommand::SetChromeFocus { focused: _ } => {}
+                        bridge::BrowserCommand::PointerTrace { .. } => {}
                         bridge::BrowserCommand::SetPreference { key: _, value: _ } => {}
                     }
                 } else {

@@ -40,6 +40,14 @@ pub enum BrowserCommand {
     OpenSettings,
     OpenMenu,
     CloseSettings,
+    FocusPage,
+    SetChromeFocus {
+        focused: bool,
+    },
+    PointerTrace {
+        stage: String,
+        detail: String,
+    },
     SetPreference {
         key: String,
         value: serde_json::Value,
@@ -48,7 +56,9 @@ pub enum BrowserCommand {
 
 fn tab_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
     let value = serde_json::Value::deserialize(d)?;
-    value.as_u64().or_else(|| value.as_str()?.parse().ok())
+    value
+        .as_u64()
+        .or_else(|| value.as_str()?.parse().ok())
         .ok_or_else(|| serde::de::Error::custom("invalid tab ID"))
 }
 
@@ -69,8 +79,17 @@ mod tests {
 
     #[test]
     fn accepts_react_string_ids_and_rejects_invalid_ids() {
-        for action in ["activateTab", "closeTab", "reload", "back", "forward", "stop"] {
-            let body = format!(r#"{{"kind":"browser-command","command":{{"type":"{action}","id":"42"}}}}"#);
+        for action in [
+            "activateTab",
+            "closeTab",
+            "reload",
+            "back",
+            "forward",
+            "stop",
+        ] {
+            let body = format!(
+                r#"{{"kind":"browser-command","command":{{"type":"{action}","id":"42"}}}}"#
+            );
             assert!(parse_trusted(&body, Some("lumen-shell")).is_some());
             assert!(parse_trusted(&body.replace("42", "invalid"), Some("lumen-shell")).is_none());
         }

@@ -27,6 +27,9 @@ export interface BrowserState {
   isPrivate: boolean;
   sidebarCollapsed: boolean;
   sidebarHover?: boolean;
+  sidebarWidth?: number;
+  addressHover?: boolean;
+  transparency?: boolean;
   layout: LayoutMode;
   theme: Theme;
   accent: string;
@@ -50,6 +53,9 @@ export type BrowserCommand =
   | { type: 'openSettings' }
   | { type: 'openMenu' }
   | { type: 'closeSettings' }
+  | { type: 'focusPage' }
+  | { type: 'setChromeFocus'; focused: boolean }
+  | { type: 'pointerTrace'; stage: string; detail: string }
   | { type: 'setPreference'; key: string; value: string | number | boolean };
 
 export interface BrowserBridge {
