@@ -1,0 +1,4 @@
+/target/
+/artifacts/*.raw
+/artifacts/*.zip
+*.profraw
