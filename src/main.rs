@@ -1,66 +1,82 @@
-use lumen_browser::{decode_session, encode_session, SessionState};
-use std::{
-    sync::{Arc, Mutex},
-    time::Duration,
-};
-#[cfg(target_os = "linux")]
-use tao::platform::unix::WindowExtUnix;
+use gtk::prelude::*;
+use lumen_browser::{SessionState, TabState};
+use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
 use tao::{
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoop},
+    platform::unix::WindowExtUnix,
     window::WindowBuilder,
 };
-use wry::WebViewBuilder;
-#[cfg(target_os = "linux")]
-use wry::WebViewBuilderExtUnix;
+use wry::{WebView, WebViewBuilder, WebViewBuilderExtUnix};
 
-const SHELL: &str = include_str!("../fixtures/shell.html");
+struct Tab {
+    id: u64,
+    state: TabState,
+    view: WebView,
+    tab_button: gtk::Button,
+    tab_container: gtk::Box,
+}
+struct Browser {
+    tabs: Vec<Tab>,
+    session: SessionState,
+    active_id: Option<u64>,
+    next_id: u64,
+    tab_bar: gtk::Box,
+    content: gtk::Fixed,
+    address: gtk::Entry,
+    status: gtk::Label,
+}
 
 fn main() -> wry::Result<()> {
     let event_loop = EventLoop::new();
     let window = WindowBuilder::new()
         .with_title("Lumen Browser")
         .build(&event_loop)
-        .unwrap();
-    let session = Arc::new(Mutex::new(SessionState::new("lumen://fixture")));
-    let session_for_ipc = Arc::clone(&session);
-    let builder = WebViewBuilder::new()
-        .with_html(SHELL)
-        .with_initialization_script("window.LUMEN_CONTROLLED_FIXTURE = true;")
-        .with_ipc_handler(move |request| {
-            let mut session = session_for_ipc.lock().expect("session lock");
-            match request.body().as_str() {
-                "new-tab" => {
-                    session.add_tab("lumen://fixture");
-                }
-                body if body.starts_with("close:") => {
-                    if let Ok(i) = body[6..].parse() {
-                        session.close_tab(i);
-                    }
-                }
-                body if body.starts_with("save:") => {
-                    let _ = std::fs::write(session_path(), &body[5..]);
-                }
-                "restore" => {
-                    if let Ok(saved) = std::fs::read_to_string(session_path()) {
-                        if let Ok(restored) = decode_session(&saved) {
-                            *session = restored;
-                        }
-                    }
-                }
-                _ => {}
-            }
-            let payload = encode_session(&session).unwrap_or_else(|_| "{}".into());
-            let _ = payload;
-        });
-    #[cfg(target_os = "linux")]
-    let _webview = builder.build_gtk(
-        window
-            .default_vbox()
-            .expect("Tao did not create its default GTK container"),
-    )?;
-    #[cfg(not(target_os = "linux"))]
-    let _webview = builder.build(&window)?;
+        .expect("create browser window");
+    let root = window.default_vbox().expect("Tao GTK root container");
+    let chrome = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    chrome.set_margin_top(8);
+    chrome.set_margin_start(8);
+    chrome.set_margin_end(8);
+    chrome.set_margin_bottom(6);
+    let navigation = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let back = gtk::Button::with_label("←");
+    let forward = gtk::Button::with_label("→");
+    let reload = gtk::Button::with_label("↻");
+    let address = gtk::Entry::new();
+    address.set_hexpand(true);
+    address.set_text("Fixture A");
+    let go = gtk::Button::with_label("Go");
+    let new_tab = gtk::Button::with_label("＋");
+    navigation.pack_start(&back, false, false, 0);
+    navigation.pack_start(&forward, false, false, 0);
+    navigation.pack_start(&reload, false, false, 0);
+    navigation.pack_start(&address, true, true, 0);
+    navigation.pack_start(&go, false, false, 0);
+    navigation.pack_start(&new_tab, false, false, 0);
+    let tab_bar = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    let status = gtk::Label::new(Some("Ready: local fixtures only"));
+    status.set_xalign(0.0);
+    chrome.pack_start(&navigation, false, false, 0);
+    chrome.pack_start(&tab_bar, false, false, 0);
+    chrome.pack_start(&status, false, false, 0);
+    root.pack_start(&chrome, false, false, 0);
+    let content = gtk::Fixed::new();
+    content.set_vexpand(true);
+    content.set_hexpand(true);
+    root.pack_start(&content, true, true, 0);
+    let browser = Rc::new(RefCell::new(Browser {
+        tabs: Vec::new(),
+        session: SessionState::new(fixture_url("page-a.html")),
+        active_id: None,
+        next_id: 1,
+        tab_bar,
+        content,
+        address,
+        status,
+    }));
+    add_tab(&browser, fixture_url("page-a.html"));
+    wire_chrome(&browser, back, forward, reload, go, new_tab);
     event_loop.run(move |event, _, control_flow| {
         *control_flow =
             ControlFlow::WaitUntil(std::time::Instant::now() + Duration::from_millis(50));
@@ -74,9 +90,195 @@ fn main() -> wry::Result<()> {
     });
 }
 
-fn session_path() -> std::path::PathBuf {
-    std::env::var_os("XDG_STATE_HOME")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from("/tmp"))
-        .join("lumen-browser-session.json")
+fn wire_chrome(
+    browser: &Rc<RefCell<Browser>>,
+    back: gtk::Button,
+    forward: gtk::Button,
+    reload: gtk::Button,
+    go: gtk::Button,
+    new_tab: gtk::Button,
+) {
+    let app = Rc::clone(browser);
+    back.connect_clicked(move |_| {
+        with_active(&app, |tab| {
+            let _ = tab.view.evaluate_script("history.back();");
+        })
+    });
+    let app = Rc::clone(browser);
+    forward.connect_clicked(move |_| {
+        with_active(&app, |tab| {
+            let _ = tab.view.evaluate_script("history.forward();");
+        })
+    });
+    let app = Rc::clone(browser);
+    reload.connect_clicked(move |_| {
+        with_active(&app, |tab| {
+            let _ = tab.view.reload();
+        })
+    });
+    let app = Rc::clone(browser);
+    go.connect_clicked(move |_| navigate_from_address(&app));
+    let app = Rc::clone(browser);
+    browser
+        .borrow()
+        .address
+        .connect_activate(move |_| navigate_from_address(&app));
+    let app = Rc::clone(browser);
+    new_tab.connect_clicked(move |_| add_tab(&app, fixture_url("page-b.html")));
+}
+
+fn add_tab(browser: &Rc<RefCell<Browser>>, url: String) {
+    let (id, content, tab_bar) = {
+        let mut app = browser.borrow_mut();
+        let id = app.next_id;
+        app.next_id += 1;
+        (id, app.content.clone(), app.tab_bar.clone())
+    };
+    let app_for_page = Rc::clone(browser);
+    let app_for_title = Rc::clone(browser);
+    let app_for_nav = Rc::clone(browser);
+    let builder = WebViewBuilder::new()
+        .with_url(&url)
+        .with_focused(false)
+        .with_on_page_load_handler(move |event, loaded_url| {
+            if let wry::PageLoadEvent::Finished = event {
+                let mut app = app_for_page.borrow_mut();
+                if let Some(tab) = app.tabs.iter_mut().find(|tab| tab.id == id) {
+                    tab.state.url = loaded_url.clone();
+                }
+                if app.active_id == Some(id) {
+                    app.address.set_text(&loaded_url);
+                    app.status.set_text("Loaded controlled fixture");
+                }
+            }
+        })
+        .with_document_title_changed_handler(move |title| {
+            let mut app = app_for_title.borrow_mut();
+            if let Some(tab) = app.tabs.iter_mut().find(|tab| tab.id == id) {
+                tab.state.title = title.clone();
+                tab.tab_button.set_label(&format!("{}  ×", title));
+            }
+        })
+        .with_navigation_handler(move |candidate| {
+            let allowed = allowed_navigation(&candidate);
+            if !allowed {
+                app_for_nav
+                    .borrow()
+                    .status
+                    .set_text("Navigation denied: local fixtures only");
+            }
+            allowed
+        });
+    let view = builder
+        .build_gtk(&content)
+        .expect("create WebKitGTK tab view");
+    let _ = view.set_visible(false);
+    let tab_button = gtk::Button::with_label(&format!("Tab {}", id));
+    let close_button = gtk::Button::with_label("×");
+    let tab_button_box = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    tab_button_box.pack_start(&tab_button, false, false, 0);
+    tab_button_box.pack_start(&close_button, false, false, 0);
+    tab_bar.pack_start(&tab_button_box, false, false, 0);
+    tab_bar.show_all();
+    let state = TabState {
+        title: format!("Tab {}", id),
+        url: url.clone(),
+        scroll_y: 0,
+        form_state: String::new(),
+    };
+    {
+        let mut app = browser.borrow_mut();
+        if app.tabs.is_empty() {
+            app.session.tabs[0].url = url.clone();
+        } else {
+            app.session.add_tab(url.clone());
+        }
+        app.tabs.push(Tab {
+            id,
+            state,
+            view,
+            tab_button: tab_button.clone(),
+            tab_container: tab_button_box.clone(),
+        });
+    }
+    let app = Rc::clone(browser);
+    tab_button.connect_clicked(move |_| switch_tab(&app, id));
+    let app = Rc::clone(browser);
+    close_button.connect_clicked(move |_| close_tab(&app, id));
+    switch_tab(browser, id);
+}
+
+fn switch_tab(browser: &Rc<RefCell<Browser>>, id: u64) {
+    let mut app = browser.borrow_mut();
+    if !app.tabs.iter().any(|tab| tab.id == id) {
+        return;
+    }
+    app.active_id = Some(id);
+    let active_url = app
+        .tabs
+        .iter()
+        .find(|tab| tab.id == id)
+        .map(|tab| tab.state.url.clone())
+        .unwrap_or_default();
+    for tab in &app.tabs {
+        let active = tab.id == id;
+        let _ = tab.view.set_visible(active);
+        tab.tab_button.set_sensitive(!active);
+    }
+    app.address.set_text(&active_url);
+    app.status.set_text(&format!("Active tab {}", id));
+}
+fn close_tab(browser: &Rc<RefCell<Browser>>, id: u64) {
+    let mut app = browser.borrow_mut();
+    if app.tabs.len() == 1 {
+        app.status.set_text("Cannot close the final tab");
+        return;
+    }
+    let index = match app.tabs.iter().position(|tab| tab.id == id) {
+        Some(index) => index,
+        None => return,
+    };
+    let was_active = app.active_id == Some(id);
+    let closed = app.tabs.remove(index);
+    app.tab_bar.remove(&closed.tab_container);
+    app.session.close_tab(index);
+    if was_active {
+        let replacement = app.tabs[index.saturating_sub(1)].id;
+        drop(app);
+        switch_tab(browser, replacement);
+    }
+}
+fn with_active(browser: &Rc<RefCell<Browser>>, action: impl FnOnce(&Tab)) {
+    let app = browser.borrow();
+    if let Some(id) = app.active_id {
+        if let Some(tab) = app.tabs.iter().find(|tab| tab.id == id) {
+            action(tab);
+        }
+    }
+}
+fn navigate_from_address(browser: &Rc<RefCell<Browser>>) {
+    let address = browser.borrow().address.text().to_string();
+    if !allowed_navigation(&address) {
+        browser
+            .borrow()
+            .status
+            .set_text("Navigation denied: local fixtures only");
+        return;
+    }
+    with_active(browser, |tab| {
+        let _ = tab.view.load_url(&address);
+    });
+}
+fn allowed_navigation(url: &str) -> bool {
+    if url.starts_with("file://") {
+        return url.contains("/lumen-browser/fixtures/");
+    }
+    (url.starts_with("https://") || url.starts_with("http://"))
+        && std::env::var_os("LUMEN_ENABLE_NETWORK").is_some()
+}
+fn fixture_url(name: &str) -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("fixtures")
+        .join(name);
+    format!("file://{}", path.display())
 }

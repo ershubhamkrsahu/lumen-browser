@@ -8,6 +8,7 @@ description = "A measured, security-first Linux browser prototype"
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+gtk = "0.18"
 tao = "0.34"
 wry = "0.53"
 

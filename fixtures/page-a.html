@@ -1,0 +1,4 @@
+<!doctype html><meta charset="utf-8"><title>Fixture A</title>
+<style>body{font:18px system-ui;margin:40px;background:#102030;color:#eef}.card{max-width:720px;padding:24px;border-radius:14px;background:#1b3348}textarea{width:100%;height:100px;background:#08131e;color:#eef}</style>
+<div class="card"><h1>Fixture A</h1><p id="identity">A is active.</p><p>Counter: <output id="counter">0</output></p><button id="increment">Increment</button><p>Unsaved text:</p><textarea id="draft" placeholder="Type here, then switch tabs"></textarea><p>Scroll down to test live page state.</p><div style="height:900px"></div><p>End of fixture A.</p></div>
+<script>let count=0;setInterval(()=>counter.textContent=++count,1000);increment.onclick=()=>counter.textContent=++count;</script>
