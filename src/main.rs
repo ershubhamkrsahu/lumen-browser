@@ -65,6 +65,8 @@ struct Browser {
     native_controls: Option<gtk::Box>,
     find_ui: Option<FindUi>,
     find_connected: std::collections::HashSet<u64>,
+    tab_search_ui: Option<TabSearchUi>,
+    tab_search_anchor: Option<gtk::Widget>,
 }
 
 #[derive(Clone)]
@@ -73,6 +75,13 @@ struct FindUi {
     entry: gtk::Entry,
     count: gtk::Label,
     active_tab: Rc<std::cell::Cell<Option<u64>>>,
+}
+
+#[derive(Clone)]
+struct TabSearchUi {
+    popover: gtk::Popover,
+    entry: gtk::Entry,
+    results: gtk::ListBox,
 }
 
 struct ReactChrome {
@@ -295,6 +304,8 @@ fn main() -> wry::Result<()> {
         native_controls: None,
         find_ui: None,
         find_connected: std::collections::HashSet::new(),
+        tab_search_ui: None,
+        tab_search_anchor: None,
     }));
     add_tab(&browser, active_url);
     for state in restored_background {
@@ -879,10 +890,19 @@ fn show_main_menu(browser: &Rc<RefCell<Browser>>, _anchor: &gtk::Button) {
     let settings = gtk::MenuItem::with_label("Settings");
     let about = gtk::MenuItem::with_label("About");
     let discard = gtk::MenuItem::with_label("Discard inactive tab");
+    let search_tabs = gtk::MenuItem::with_label("Search Tabs  Ctrl+Shift+A");
     let close = gtk::MenuItem::with_label("Close tab  Ctrl+W");
     let reopen = gtk::MenuItem::with_label("Reopen closed tab  Ctrl+Shift+T");
     for item in [
-        &bookmarks, &history, &private, &settings, &about, &discard, &close, &reopen,
+        &bookmarks,
+        &history,
+        &private,
+        &settings,
+        &about,
+        &search_tabs,
+        &discard,
+        &close,
+        &reopen,
     ] {
         menu.append(item);
     }
@@ -894,6 +914,8 @@ fn show_main_menu(browser: &Rc<RefCell<Browser>>, _anchor: &gtk::Button) {
     let app = Rc::clone(browser);
     settings.connect_activate(move |_| show_settings(&app));
     about.connect_activate(|_| show_about());
+    let app = Rc::clone(browser);
+    search_tabs.connect_activate(move |_| open_tab_search(&app));
     let app = Rc::clone(browser);
     discard.connect_activate(move |_| discard_oldest_background(&app));
     let app = Rc::clone(browser);
@@ -931,6 +953,7 @@ fn handle_shortcut(
             address.select_region(0, -1);
         }
         ("f", false) => open_find(browser),
+        ("a", true) => open_tab_search(browser),
         ("r", false) => {
             with_active(browser, |tab| {
                 if let Some(view) = tab.view.as_ref() {
@@ -970,6 +993,175 @@ fn cycle_tab(browser: &Rc<RefCell<Browser>>, forward: bool) {
         (index + ids.len() - 1) % ids.len()
     };
     switch_tab(browser, ids[next]);
+}
+
+fn open_tab_search(browser: &Rc<RefCell<Browser>>) {
+    if browser.borrow().tab_search_ui.is_none() {
+        let anchor = {
+            let app = browser.borrow();
+            app.tab_search_anchor
+                .clone()
+                .unwrap_or_else(|| app.tab_bar.clone().upcast())
+        };
+        let popover = gtk::Popover::new(Some(&anchor));
+        popover.set_position(gtk::PositionType::Bottom);
+        popover.set_size_request(420, -1);
+        popover.set_border_width(8);
+
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        let entry = gtk::Entry::new();
+        entry.set_placeholder_text(Some("Search open tabs"));
+        if let Some(accessible) = entry.accessible() {
+            accessible.set_name("Search open tabs");
+        }
+        let results = gtk::ListBox::new();
+        results.set_selection_mode(gtk::SelectionMode::Single);
+        results.set_activate_on_single_click(true);
+        results.set_size_request(400, 280);
+        let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+        scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        scroll.add(&results);
+        content.pack_start(&entry, false, false, 0);
+        content.pack_start(&scroll, true, true, 0);
+        popover.add(&content);
+
+        let ui = TabSearchUi {
+            popover: popover.clone(),
+            entry: entry.clone(),
+            results: results.clone(),
+        };
+        browser.borrow_mut().tab_search_ui = Some(ui.clone());
+
+        let app = Rc::clone(browser);
+        entry.connect_changed(move |_| refresh_tab_search(&app));
+        let app = Rc::clone(browser);
+        results.connect_row_activated(move |_, row| activate_tab_search_result(&app, row));
+        let app = Rc::clone(browser);
+        entry.connect_key_press_event(move |_, event| {
+            let key = event.keyval().name().unwrap_or_default();
+            match key.as_str() {
+                "Escape" => {
+                    if let Some(ui) = app.borrow().tab_search_ui.as_ref() {
+                        ui.popover.popdown();
+                    }
+                    gtk::glib::Propagation::Stop
+                }
+                "Down" | "Up" => {
+                    let ui = app.borrow().tab_search_ui.clone();
+                    if let Some(ui) = ui {
+                        let row_count = ui.results.children().len() as i32;
+                        if row_count > 0 {
+                            let current = ui.results.selected_row().map(|row| row.index());
+                            let next = match (key.as_str(), current) {
+                                ("Down", Some(index)) => (index + 1).rem_euclid(row_count),
+                                ("Up", Some(index)) => (index - 1).rem_euclid(row_count),
+                                ("Up", None) => row_count - 1,
+                                (_, Some(index)) => index,
+                                (_, None) => 0,
+                            };
+                            if let Some(row) = ui.results.row_at_index(next) {
+                                ui.results.select_row(Some(&row));
+                            }
+                        }
+                    }
+                    gtk::glib::Propagation::Stop
+                }
+                "Return" | "KP_Enter" => {
+                    let row = app
+                        .borrow()
+                        .tab_search_ui
+                        .as_ref()
+                        .and_then(|ui| ui.results.selected_row());
+                    if let Some(row) = row {
+                        activate_tab_search_result(&app, &row);
+                    }
+                    gtk::glib::Propagation::Stop
+                }
+                _ => gtk::glib::Propagation::Proceed,
+            }
+        });
+        let weak = Rc::downgrade(browser);
+        popover.connect_closed(move |_| {
+            if let Some(app) = weak.upgrade() {
+                with_active(&app, |tab| {
+                    if let Some(view) = tab.view.as_ref() {
+                        let _ = view.focus();
+                    }
+                });
+            }
+        });
+    }
+
+    if let Some(ui) = browser.borrow().tab_search_ui.clone() {
+        ui.entry.set_text("");
+        refresh_tab_search(browser);
+        ui.popover.show_all();
+        ui.entry.grab_focus();
+    }
+}
+
+fn refresh_tab_search(browser: &Rc<RefCell<Browser>>) {
+    let (query, ui, tabs) = {
+        let app = browser.borrow();
+        let Some(ui) = app.tab_search_ui.clone() else {
+            return;
+        };
+        (
+            ui.entry.text().to_string().to_lowercase(),
+            ui,
+            app.tabs
+                .iter()
+                .map(|tab| (tab.state.id, tab.state.title.clone(), tab.state.url.clone()))
+                .collect::<Vec<_>>(),
+        )
+    };
+    for child in ui.results.children() {
+        ui.results.remove(&child);
+    }
+    let mut first_row = None;
+    for (id, title, url) in tabs.into_iter().filter(|(_, title, url)| {
+        query.is_empty()
+            || title.to_lowercase().contains(&query)
+            || url.to_lowercase().contains(&query)
+    }) {
+        let row = gtk::ListBoxRow::new();
+        row.set_widget_name(&format!("tab-search-{id}"));
+        let label = gtk::Label::new(Some(&format!("{title}\n{url}")));
+        label.set_xalign(0.0);
+        label.set_line_wrap(false);
+        label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        label.set_lines(2);
+        row.add(&label);
+        ui.results.add(&row);
+        if first_row.is_none() {
+            first_row = Some(row.clone());
+        }
+    }
+    if let Some(row) = first_row {
+        ui.results.select_row(Some(&row));
+    } else {
+        let row = gtk::ListBoxRow::new();
+        row.set_selectable(false);
+        row.set_activatable(false);
+        row.add(&gtk::Label::new(Some("No matching tabs")));
+        ui.results.add(&row);
+    }
+    ui.results.show_all();
+}
+
+fn activate_tab_search_result(browser: &Rc<RefCell<Browser>>, row: &gtk::ListBoxRow) {
+    let Some(id) = row
+        .widget_name()
+        .strip_prefix("tab-search-")
+        .and_then(|id| id.parse::<u64>().ok())
+    else {
+        return;
+    };
+    if let Some(ui) = browser.borrow().tab_search_ui.as_ref() {
+        ui.popover.popdown();
+    }
+    switch_tab(browser, id);
+    notify_shell(browser);
 }
 
 fn open_find(browser: &Rc<RefCell<Browser>>) {
@@ -2024,6 +2216,7 @@ fn install_react_chrome(
         },
     );
     toolbar_host.set_hexpand(true);
+    browser.borrow_mut().tab_search_anchor = Some(toolbar_host.clone().upcast());
     let window_controls = gtk::Box::new(gtk::Orientation::Horizontal, 3);
     window_controls
         .style_context()
@@ -2397,8 +2590,9 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
                     let items = gtk::Box::new(gtk::Orientation::Vertical, 4);
                     for (label, action) in [
                         ("Find in Page  ·  Ctrl+F", 0),
-                        ("Settings", 1),
-                        ("Privacy & Security", 2),
+                        ("Search Tabs  ·  Ctrl+Shift+A", 1),
+                        ("Settings", 2),
+                        ("Privacy & Security", 3),
                     ] {
                         let button = gtk::Button::with_label(label);
                         let app = Rc::downgrade(browser);
@@ -2411,7 +2605,8 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
                             if let Some(app) = app.upgrade() {
                                 match action {
                                     0 => open_find(&app),
-                                    1 => show_react_settings(&app),
+                                    1 => open_tab_search(&app),
+                                    2 => show_react_settings(&app),
                                     _ => show_privacy(&app),
                                 }
                                 notify_shell(&app);
