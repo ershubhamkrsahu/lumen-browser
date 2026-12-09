@@ -1,3 +1,4 @@
+use gtk::atk::prelude::*;
 use gtk::prelude::*;
 use lumen_browser::{
     choose_lru_victim, normalize_address, save_data_atomic, Bookmark, HistoryEntry, PersistentData,
@@ -55,10 +56,41 @@ struct Browser {
     settings_window: Option<gtk::Window>,
 }
 
+fn icon_button(icon: &str, label: &str) -> gtk::Button {
+    let button = gtk::Button::from_icon_name(Some(icon), gtk::IconSize::Button);
+    button.set_tooltip_text(Some(label));
+    if let Some(accessible) = button.accessible() {
+        accessible.set_name(label);
+    }
+    button
+}
+
+fn install_chrome_css() {
+    let provider = gtk::CssProvider::new();
+    let css = r#"
+        .lumen-tab { padding: 5px 8px; border-radius: 6px; }
+        .lumen-tab.lumen-active-tab { background-color: @theme_selected_bg_color; color: @theme_selected_fg_color; border: 1px solid @theme_selected_bg_color; font-weight: 600; }
+        #private-indicator { color: @warning_color; font-weight: 700; padding: 0 6px; }
+        entry:focus { border: 2px solid @theme_selected_bg_color; }
+    "#;
+    let _ = provider.load_from_data(css.as_bytes());
+    if let Some(screen) = gtk::gdk::Screen::default() {
+        gtk::StyleContext::add_provider_for_screen(
+            &screen,
+            &provider,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+    }
+}
+
 fn main() -> wry::Result<()> {
     configure_runtime();
     std::env::set_var("WEBKIT_FORCE_SANDBOX", "1");
     gtk::init().expect("initialize GTK before configuring WebKit");
+    install_chrome_css();
+    if std::env::var_os("LUMEN_LIGHT_DEMO").is_some() {
+        set_chrome_theme(false);
+    }
     let event_loop = EventLoop::new();
     let window_size = std::env::var("LUMEN_WINDOW_SIZE")
         .ok()
@@ -71,7 +103,11 @@ fn main() -> wry::Result<()> {
         })
         .unwrap_or_else(|| tao::dpi::LogicalSize::new(1100.0, 760.0));
     let window = WindowBuilder::new()
-        .with_title("Lumen Browser")
+        .with_title(if std::env::var_os("LUMEN_PRIVATE").is_some() {
+            "Lumen Browser — Private"
+        } else {
+            "Lumen Browser"
+        })
         .with_inner_size(window_size)
         .build(&event_loop)
         .expect("create browser window");
@@ -82,27 +118,31 @@ fn main() -> wry::Result<()> {
     chrome.set_margin_end(8);
     chrome.set_margin_bottom(6);
     let navigation = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    let back = gtk::Button::with_label("←");
-    let forward = gtk::Button::with_label("→");
-    let reload = gtk::Button::with_label("↻");
+    let back = icon_button("go-previous-symbolic", "Back");
+    let forward = icon_button("go-next-symbolic", "Forward");
+    let reload = icon_button("view-refresh-symbolic", "Reload");
     let address = gtk::Entry::new();
     address.set_hexpand(true);
     address.set_text("Fixture A");
-    let go = gtk::Button::with_label("Go");
-    let new_tab = gtk::Button::with_label("＋");
-    let discard = gtk::Button::with_label("Discard inactive");
+    let go = icon_button("system-search-symbolic", "Go");
+    let new_tab = icon_button("list-add-symbolic", "New tab");
     navigation.pack_start(&back, false, false, 0);
     navigation.pack_start(&forward, false, false, 0);
     navigation.pack_start(&reload, false, false, 0);
     navigation.pack_start(&address, true, true, 0);
     navigation.pack_start(&go, false, false, 0);
-    navigation.pack_start(&new_tab, false, false, 0);
-    navigation.pack_start(&discard, false, false, 0);
-    let tab_bar = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    let tab_bar = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+    let tab_scroll = gtk::ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
+    tab_scroll.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Never);
+    tab_scroll.set_hexpand(true);
+    tab_scroll.add(&tab_bar);
+    let tab_strip = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    tab_strip.pack_start(&tab_scroll, true, true, 0);
+    tab_strip.pack_end(&new_tab, false, false, 0);
     let status = gtk::Label::new(Some("Ready: local fixtures only"));
     status.set_xalign(0.0);
     chrome.pack_start(&navigation, false, false, 0);
-    chrome.pack_start(&tab_bar, false, false, 0);
+    chrome.pack_start(&tab_strip, false, false, 0);
     chrome.pack_start(&status, false, false, 0);
     root.pack_start(&chrome, false, false, 0);
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -158,18 +198,21 @@ fn main() -> wry::Result<()> {
     for state in restored_background {
         add_metadata_tab(&browser, state);
     }
-    let bookmarks_button = gtk::Button::with_label("Bookmarks");
-    let history_button = gtk::Button::with_label("History");
-    let settings_button = gtk::Button::with_label("Settings");
+    if std::env::var_os("LUMEN_UI_DEMO").is_some() {
+        for index in 2..=5 {
+            add_tab(&browser, fixture_url(&format!("workload-{index:02}.html")));
+        }
+    }
     let privacy_button = gtk::Button::with_label("Privacy");
-    let private_button = gtk::Button::with_label("Private");
-    let about_button = gtk::Button::with_label("About");
-    navigation.pack_start(&bookmarks_button, false, false, 0);
-    navigation.pack_start(&history_button, false, false, 0);
-    navigation.pack_start(&settings_button, false, false, 0);
     navigation.pack_start(&privacy_button, false, false, 0);
-    navigation.pack_start(&private_button, false, false, 0);
-    navigation.pack_start(&about_button, false, false, 0);
+    let menu_button = gtk::Button::with_label("☰");
+    menu_button.set_tooltip_text(Some("Main menu"));
+    navigation.pack_start(&menu_button, false, false, 0);
+    if std::env::var_os("LUMEN_PRIVATE").is_some() {
+        let indicator = gtk::Label::new(Some("Private window"));
+        indicator.set_widget_name("private-indicator");
+        navigation.pack_start(&indicator, false, false, 0);
+    }
     wire_chrome(
         &browser,
         back,
@@ -177,13 +220,8 @@ fn main() -> wry::Result<()> {
         reload,
         go,
         new_tab,
-        discard,
-        bookmarks_button,
-        history_button,
-        settings_button,
         privacy_button,
-        private_button,
-        about_button,
+        menu_button,
     );
     let address_for_shortcut = browser.borrow().address.clone();
     let browser_for_shortcuts = Rc::clone(&browser);
@@ -206,6 +244,12 @@ fn main() -> wry::Result<()> {
     }
     if std::env::var("LUMEN_HTTPS_CHECK").as_deref() == Ok("1") {
         start_https_check(Rc::clone(&browser));
+    }
+    if std::env::var_os("LUMEN_SETTINGS_DEMO").is_some() {
+        show_settings(&browser);
+    }
+    if std::env::var_os("LUMEN_PRIVACY_DEMO").is_some() {
+        show_privacy(&browser);
     }
     if let Ok(mode) = std::env::var("LUMEN_BENCHMARK") {
         start_ten_tab_benchmark(
@@ -624,13 +668,8 @@ fn wire_chrome(
     reload: gtk::Button,
     go: gtk::Button,
     new_tab: gtk::Button,
-    discard: gtk::Button,
-    bookmarks_button: gtk::Button,
-    history_button: gtk::Button,
-    settings_button: gtk::Button,
     privacy_button: gtk::Button,
-    private_button: gtk::Button,
-    about_button: gtk::Button,
+    menu_button: gtk::Button,
 ) {
     let app = Rc::clone(browser);
     back.connect_clicked(move |_| {
@@ -666,17 +705,46 @@ fn wire_chrome(
     let app = Rc::clone(browser);
     new_tab.connect_clicked(move |_| add_tab(&app, new_tab_url(&app)));
     let app = Rc::clone(browser);
-    discard.connect_clicked(move |_| discard_oldest_background(&app));
-    let app = Rc::clone(browser);
-    bookmarks_button.connect_clicked(move |_| show_bookmarks(&app));
-    let app = Rc::clone(browser);
-    history_button.connect_clicked(move |_| show_history(&app));
-    let app = Rc::clone(browser);
-    settings_button.connect_clicked(move |_| show_settings(&app));
-    let app = Rc::clone(browser);
     privacy_button.connect_clicked(move |_| show_privacy(&app));
-    private_button.connect_clicked(move |_| open_private_window());
-    about_button.connect_clicked(move |_| show_about());
+    let app = Rc::clone(browser);
+    menu_button.connect_clicked(move |button| show_main_menu(&app, button));
+}
+
+fn show_main_menu(browser: &Rc<RefCell<Browser>>, _anchor: &gtk::Button) {
+    let menu = gtk::Menu::new();
+    let bookmarks = gtk::MenuItem::with_label("Bookmarks");
+    let history = gtk::MenuItem::with_label("History");
+    let private = gtk::MenuItem::with_label("New private window");
+    let settings = gtk::MenuItem::with_label("Settings");
+    let about = gtk::MenuItem::with_label("About");
+    let discard = gtk::MenuItem::with_label("Discard inactive tab");
+    let close = gtk::MenuItem::with_label("Close tab  Ctrl+W");
+    let reopen = gtk::MenuItem::with_label("Reopen closed tab  Ctrl+Shift+T");
+    for item in [
+        &bookmarks, &history, &private, &settings, &about, &discard, &close, &reopen,
+    ] {
+        menu.append(item);
+    }
+    let app = Rc::clone(browser);
+    bookmarks.connect_activate(move |_| show_bookmarks(&app));
+    let app = Rc::clone(browser);
+    history.connect_activate(move |_| show_history(&app));
+    private.connect_activate(|_| open_private_window());
+    let app = Rc::clone(browser);
+    settings.connect_activate(move |_| show_settings(&app));
+    about.connect_activate(|_| show_about());
+    let app = Rc::clone(browser);
+    discard.connect_activate(move |_| discard_oldest_background(&app));
+    let app = Rc::clone(browser);
+    close.connect_activate(move |_| {
+        if let Some(id) = app.borrow().active_id {
+            close_tab(&app, id);
+        }
+    });
+    let app = Rc::clone(browser);
+    reopen.connect_activate(move |_| reopen_closed_tab(&app));
+    menu.show_all();
+    menu.popup_easy(0, gtk::current_event_time());
 }
 
 fn handle_shortcut(
@@ -917,7 +985,7 @@ fn show_settings(browser: &Rc<RefCell<Browser>>) {
     theme_buttons.pack_start(&system_theme, false, false, 0);
     theme_buttons.pack_start(&light_theme, false, false, 0);
     theme_buttons.pack_start(&dark_theme, false, false, 0);
-    system_theme.connect_clicked(|_| set_chrome_theme(false));
+    system_theme.connect_clicked(|_| set_chrome_system_theme());
     light_theme.connect_clicked(|_| set_chrome_theme(false));
     dark_theme.connect_clicked(|_| set_chrome_theme(true));
     let app = Rc::clone(browser);
@@ -1106,7 +1174,18 @@ fn set_current_site_zoom(browser: &Rc<RefCell<Browser>>) {
 
 fn set_chrome_theme(dark: bool) {
     if let Some(settings) = gtk::Settings::default() {
+        settings.set_property(
+            "gtk-theme-name",
+            if dark { "Adwaita-dark" } else { "Adwaita" },
+        );
         settings.set_property("gtk-application-prefer-dark-theme", dark);
+    }
+}
+
+fn set_chrome_system_theme() {
+    if let Some(settings) = gtk::Settings::default() {
+        settings.reset_property("gtk-theme-name");
+        settings.reset_property("gtk-application-prefer-dark-theme");
     }
 }
 
@@ -1385,7 +1464,13 @@ fn add_tab(browser: &Rc<RefCell<Browser>>, url: String) {
     let view = build_view(browser, id, &url, &content);
     let _ = view.set_visible(false);
     let tab_button = gtk::Button::with_label(&format!("Tab {}", id));
+    tab_button.style_context().add_class("lumen-tab");
+    tab_button.set_size_request(120, -1);
     let close_button = gtk::Button::with_label("×");
+    close_button.set_tooltip_text(Some("Close tab"));
+    if let Some(accessible) = close_button.accessible() {
+        accessible.set_name("Close tab");
+    }
     let tab_button_box = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     tab_button_box.pack_start(&tab_button, false, false, 0);
     tab_button_box.pack_start(&close_button, false, false, 0);
@@ -1426,8 +1511,14 @@ fn add_tab(browser: &Rc<RefCell<Browser>>, url: String) {
 fn add_metadata_tab(browser: &Rc<RefCell<Browser>>, mut state: TabState) {
     state.residency = TabResidency::RestoredUnloaded;
     let id = state.id;
-    let tab_button = gtk::Button::with_label(&format!("{}  ×", state.title));
+    let tab_button = gtk::Button::with_label(&state.title);
+    tab_button.style_context().add_class("lumen-tab");
+    tab_button.set_size_request(120, -1);
     let close_button = gtk::Button::with_label("×");
+    close_button.set_tooltip_text(Some("Close tab"));
+    if let Some(accessible) = close_button.accessible() {
+        accessible.set_name("Close tab");
+    }
     let tab_container = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     tab_container.pack_start(&tab_button, false, false, 0);
     tab_container.pack_start(&close_button, false, false, 0);
@@ -1506,10 +1597,16 @@ fn switch_tab(browser: &Rc<RefCell<Browser>>, id: u64) {
                 view.webview().set_zoom_level(active_zoom);
             }
         }
+        if active {
+            tab.tab_button.style_context().add_class("lumen-active-tab");
+        } else {
+            tab.tab_button
+                .style_context()
+                .remove_class("lumen-active-tab");
+        }
         tab.tab_button.set_sensitive(!active);
     }
     app.address.set_text(&active_url);
-    app.status.set_text(&format!("Active tab {}", id));
     app.usage_counter = app.usage_counter.saturating_add(1);
     let usage = app.usage_counter;
     if let Some(tab) = app.tabs.iter_mut().find(|tab| tab.id == id) {
@@ -1703,7 +1800,7 @@ fn build_view(browser: &Rc<RefCell<Browser>>, id: u64, url: &str, content: &gtk:
             let mut app = app_for_title.borrow_mut();
             if let Some(tab) = app.tabs.iter_mut().find(|tab| tab.id == id) {
                 tab.state.title = title.clone();
-                tab.tab_button.set_label(&format!("{}  ×", title));
+                tab.tab_button.set_label(&title);
             }
             if title.starts_with("ORIGIN_") {
                 eprintln!("SECURITY_{title}");
