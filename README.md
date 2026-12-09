@@ -45,6 +45,11 @@ ten tabs; see `STATUS.md` for paired values and missing-sample accounting.
 The old 35.73% one-tab result remains labeled with its original workload and
 viewport and is not substituted by this experiment.
 
+`bench/lumen-close-nine.sh` measures the separate close-nine checkpoint. The
+current WebKitGTK build keeps its helper/process set alive over the measured
+settling interval, so closing views is not currently presented as an immediate
+PSS reduction.
+
 ## Security boundary
 
 The current Wry/WebKitGTK prototype is not approved for general browsing: WebKitGTK's process/sandbox/site-isolation properties must be verified for the exact distro build. No certificate override, `--no-sandbox`, or single-process shortcut is used. See `docs/adr-0001-engine.md`.

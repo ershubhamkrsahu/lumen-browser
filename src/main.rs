@@ -162,6 +162,7 @@ fn main() -> wry::Result<()> {
             mode == "ten-tabs-discard",
             mode == "ten-tabs-return" || mode == "ten-tabs-return-live",
             mode == "ten-tabs-return-live",
+            mode == "ten-tabs-close-nine",
             if mode == "one-tab" { 1 } else { 10 },
         );
     }
@@ -222,6 +223,7 @@ fn start_ten_tab_benchmark(
     discard: bool,
     measure_return: bool,
     return_live: bool,
+    close_nine: bool,
     workload_count: usize,
 ) {
     gtk::glib::timeout_add_local_once(Duration::from_millis(1000), move || {
@@ -239,7 +241,14 @@ fn start_ten_tab_benchmark(
         }
         let app = Rc::clone(&browser);
         gtk::glib::timeout_add_local_once(Duration::from_millis(5000), move || {
-            verify_benchmark_workload(app, discard, measure_return, return_live, workload_count);
+            verify_benchmark_workload(
+                app,
+                discard,
+                measure_return,
+                return_live,
+                close_nine,
+                workload_count,
+            );
         });
     });
 }
@@ -249,6 +258,7 @@ fn verify_benchmark_workload(
     discard: bool,
     measure_return: bool,
     return_live: bool,
+    close_nine: bool,
     workload_count: usize,
 ) {
     let results = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -294,7 +304,13 @@ fn verify_benchmark_workload(
         });
         if all_complete {
             eprintln!("BENCHMARK_VIEWPORT sample={}", done[0]);
-            finish_ten_tab_benchmark(Rc::clone(&browser), discard, measure_return, return_live);
+            finish_ten_tab_benchmark(
+                Rc::clone(&browser),
+                discard,
+                measure_return,
+                return_live,
+                close_nine,
+            );
             gtk::glib::ControlFlow::Break
         } else {
             eprintln!("BENCHMARK_INCOMPLETE completed=false");
@@ -308,6 +324,7 @@ fn finish_ten_tab_benchmark(
     discard: bool,
     measure_return: bool,
     return_live: bool,
+    close_nine: bool,
 ) {
     let (live_before, total) = {
         let app = app.borrow();
@@ -336,6 +353,29 @@ fn finish_ten_tab_benchmark(
             .filter(|tab| tab.view.is_some())
             .count();
         eprintln!("BENCHMARK_DISCARDED live_views={live_after}");
+    }
+    if close_nine {
+        loop {
+            let victim = {
+                let app = app.borrow();
+                if app.tabs.len() <= 1 {
+                    None
+                } else {
+                    app.tabs
+                        .iter()
+                        .find(|tab| Some(tab.id) != app.active_id)
+                        .map(|tab| tab.id)
+                }
+            };
+            let Some(victim) = victim else { break };
+            close_tab(&app, victim);
+        }
+        let app = app.borrow();
+        eprintln!(
+            "BENCHMARK_CLOSED live_views={} total_tabs={}",
+            app.tabs.iter().filter(|tab| tab.view.is_some()).count(),
+            app.tabs.len()
+        );
     }
     if measure_return {
         let target = {
@@ -872,6 +912,10 @@ fn close_tab(browser: &Rc<RefCell<Browser>>, id: u64) {
     };
     let was_active = app.active_id == Some(id);
     let closed = app.tabs.remove(index);
+    if let Some(view) = closed.view {
+        app.content.remove(&view.webview());
+        drop(view);
+    }
     app.tab_bar.remove(&closed.tab_container);
     app.session.close_tab(index);
     persist_session(&app);
