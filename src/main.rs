@@ -276,6 +276,15 @@ fn main() -> wry::Result<()> {
     if std::env::var("LUMEN_ACCEPTANCE").as_deref() == Ok("live-state") {
         start_live_state_acceptance(Rc::clone(&browser));
     }
+    if std::env::var_os("LUMEN_REACT_SETTINGS_DEMO").is_some()
+        && std::env::var_os("LUMEN_REACT_NATIVE").is_some()
+    {
+        let app = Rc::clone(&browser);
+        gtk::glib::timeout_add_local_once(Duration::from_millis(800), move || {
+            show_react_settings(&app);
+            notify_shell(&app);
+        });
+    }
     if std::env::var("LUMEN_VIEWPORT_CHECK").is_ok() {
         start_viewport_check(Rc::clone(&browser));
         let app = Rc::clone(&browser);
