@@ -29,6 +29,8 @@ done
 
 The separate return-latency harness is `bench/return-latency.sh live|discarded OUTPUT.jsonl`. The automatic cap is opt-in with `LUMEN_AUTO_RECLAIM_LIMIT=2`; it remains off by default.
 
+The ten-tab benchmark uses `fixtures/workload-01.html` through `workload-10.html`. Each fixture exposes a unique `window.lumenFixtureId` and sets `window.lumenWorkloadComplete` only after its workload finishes. The benchmark fails if all ten completion signals are not observed.
+
 ## Security boundary
 
 The current Wry/WebKitGTK prototype is not approved for general browsing: WebKitGTK's process/sandbox/site-isolation properties must be verified for the exact distro build. No certificate override, `--no-sandbox`, or single-process shortcut is used. See `docs/adr-0001-engine.md`.

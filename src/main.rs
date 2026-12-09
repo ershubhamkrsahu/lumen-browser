@@ -205,86 +205,153 @@ fn start_ten_tab_benchmark(
     return_live: bool,
 ) {
     gtk::glib::timeout_add_local_once(Duration::from_millis(1000), move || {
-        let fixtures = ["page-a.html", "page-b.html", "page-c.html"];
-        for index in 0..9 {
-            add_tab(&browser, fixture_url(fixtures[index % fixtures.len()]));
+        let fixtures = (1..=10)
+            .map(|index| format!("workload-{index:02}.html"))
+            .collect::<Vec<_>>();
+        let first_url = fixture_url(&fixtures[0]);
+        with_active(&browser, |tab| {
+            if let Some(view) = tab.view.as_ref() {
+                let _ = view.load_url(&first_url);
+            }
+        });
+        for fixture in fixtures.iter().skip(1) {
+            add_tab(&browser, fixture_url(fixture));
         }
         let app = Rc::clone(&browser);
         gtk::glib::timeout_add_local_once(Duration::from_millis(5000), move || {
-            let (live_before, total) = {
-                let app = app.borrow();
-                (
-                    app.tabs.iter().filter(|tab| tab.view.is_some()).count(),
-                    app.tabs.len(),
-                )
-            };
-            eprintln!("BENCHMARK_READY total_tabs={total} live_views={live_before}");
-            if discard {
-                loop {
-                    let victim = {
-                        let app = app.borrow();
-                        app.tabs
-                            .iter()
-                            .find(|tab| tab.id != app.active_id.unwrap_or(0) && tab.view.is_some())
-                            .map(|tab| tab.id)
-                    };
-                    let Some(victim) = victim else { break };
-                    discard_tab(&app, victim, "Benchmark discard");
-                }
-                let live_after = app
-                    .borrow()
-                    .tabs
-                    .iter()
-                    .filter(|tab| tab.view.is_some())
-                    .count();
-                eprintln!("BENCHMARK_DISCARDED live_views={live_after}");
-            }
-            if measure_return {
-                let target = {
-                    let app = app.borrow();
-                    app.tabs
-                        .iter()
-                        .find(|tab| tab.id != app.active_id.unwrap_or(0))
-                        .map(|tab| tab.id)
-                        .expect("ten-tab return target")
-                };
-                if !return_live {
-                    discard_tab(&app, target, "Benchmark return discard");
-                }
-                let started = std::time::Instant::now();
-                switch_tab(&app, target);
-                let result = Arc::new(Mutex::new(None::<String>));
-                gtk::glib::timeout_add_local(Duration::from_millis(150), move || {
-                    if result.lock().unwrap().is_none() {
-                        let result_for_callback = Arc::clone(&result);
-                        with_active(&app, |tab| {
-                            if let Some(view) = tab.view.as_ref() {
-                                let _ = view.evaluate_script_with_callback(
-                                    "(() => { const e=document.getElementById('draft'); if (!e || document.readyState !== 'complete') return JSON.stringify({ready:false}); e.value='probe'; e.dispatchEvent(new Event('input',{bubbles:true})); return JSON.stringify({ready:true,accepted:e.value==='probe'}); })()",
-                                    move |value| {
-                                        *result_for_callback.lock().unwrap() = Some(value);
-                                    },
-                                );
-                            }
-                        });
-                        return gtk::glib::ControlFlow::Continue;
-                    }
-                    let value = result.lock().unwrap().take().unwrap();
-                    let normalized = serde_json::from_str::<String>(&value).unwrap_or(value);
-                    if normalized.contains("\"accepted\":true") {
-                        eprintln!(
-                            "BENCHMARK_RETURN latency_ms={:.3} discarded={}",
-                            started.elapsed().as_secs_f64() * 1000.0,
-                            !return_live
-                        );
-                        gtk::glib::ControlFlow::Break
-                    } else {
-                        gtk::glib::ControlFlow::Continue
-                    }
-                });
-            }
+            verify_benchmark_workload(app, discard, measure_return, return_live);
         });
     });
+}
+
+fn verify_benchmark_workload(
+    browser: Rc<RefCell<Browser>>,
+    discard: bool,
+    measure_return: bool,
+    return_live: bool,
+) {
+    let results = Arc::new(Mutex::new(Vec::<bool>::new()));
+    let expected = (1..=10)
+        .map(|index| format!("workload-{index:02}"))
+        .collect::<Vec<_>>();
+    {
+        let app = browser.borrow();
+        for (tab, expected_id) in app.tabs.iter().zip(expected.iter()) {
+            if let Some(view) = tab.view.as_ref() {
+                let results_for_callback = Arc::clone(&results);
+                let script = format!(
+                    "JSON.stringify({{id:window.lumenFixtureId,complete:window.lumenWorkloadComplete===true,expected:'{expected_id}'}})"
+                );
+                let _ = view.evaluate_script_with_callback(&script, move |value| {
+                    let normalized = serde_json::from_str::<String>(&value).unwrap_or(value);
+                    results_for_callback
+                        .lock()
+                        .unwrap()
+                        .push(normalized.contains("\"complete\":true"));
+                });
+            }
+        }
+    }
+    let attempts = Rc::new(std::cell::Cell::new(0_u8));
+    gtk::glib::timeout_add_local(Duration::from_millis(250), move || {
+        let done = results.lock().unwrap().clone();
+        if done.len() < expected.len() {
+            let next = attempts.get().saturating_add(1);
+            attempts.set(next);
+            if next > 20 {
+                eprintln!("BENCHMARK_INCOMPLETE completed={}/10", done.len());
+                std::process::exit(2);
+            }
+            return gtk::glib::ControlFlow::Continue;
+        }
+        if done.iter().all(|completed| *completed) {
+            finish_ten_tab_benchmark(Rc::clone(&browser), discard, measure_return, return_live);
+            gtk::glib::ControlFlow::Break
+        } else {
+            eprintln!("BENCHMARK_INCOMPLETE completed=false");
+            std::process::exit(2);
+        }
+    });
+}
+
+fn finish_ten_tab_benchmark(
+    app: Rc<RefCell<Browser>>,
+    discard: bool,
+    measure_return: bool,
+    return_live: bool,
+) {
+    let (live_before, total) = {
+        let app = app.borrow();
+        (
+            app.tabs.iter().filter(|tab| tab.view.is_some()).count(),
+            app.tabs.len(),
+        )
+    };
+    eprintln!("BENCHMARK_READY total_tabs={total} live_views={live_before}");
+    if discard {
+        loop {
+            let victim = {
+                let app = app.borrow();
+                app.tabs
+                    .iter()
+                    .find(|tab| tab.id != app.active_id.unwrap_or(0) && tab.view.is_some())
+                    .map(|tab| tab.id)
+            };
+            let Some(victim) = victim else { break };
+            discard_tab(&app, victim, "Benchmark discard");
+        }
+        let live_after = app
+            .borrow()
+            .tabs
+            .iter()
+            .filter(|tab| tab.view.is_some())
+            .count();
+        eprintln!("BENCHMARK_DISCARDED live_views={live_after}");
+    }
+    if measure_return {
+        let target = {
+            let app = app.borrow();
+            app.tabs
+                .iter()
+                .find(|tab| tab.id != app.active_id.unwrap_or(0))
+                .map(|tab| tab.id)
+                .expect("ten-tab return target")
+        };
+        if !return_live {
+            discard_tab(&app, target, "Benchmark return discard");
+        }
+        let started = std::time::Instant::now();
+        switch_tab(&app, target);
+        let result = Arc::new(Mutex::new(None::<String>));
+        gtk::glib::timeout_add_local(Duration::from_millis(25), move || {
+            if result.lock().unwrap().is_none() {
+                let result_for_callback = Arc::clone(&result);
+                with_active(&app, |tab| {
+                    if let Some(view) = tab.view.as_ref() {
+                        let _ = view.evaluate_script_with_callback(
+                            "(() => { const e=document.getElementById('draft'); if (!e || document.readyState !== 'complete') return JSON.stringify({ready:false}); e.value='probe'; e.dispatchEvent(new Event('input',{bubbles:true})); return JSON.stringify({ready:true,accepted:e.value==='probe'}); })()",
+                            move |value| {
+                                *result_for_callback.lock().unwrap() = Some(value);
+                            },
+                        );
+                    }
+                });
+                return gtk::glib::ControlFlow::Continue;
+            }
+            let value = result.lock().unwrap().take().unwrap();
+            let normalized = serde_json::from_str::<String>(&value).unwrap_or(value);
+            if normalized.contains("\"accepted\":true") {
+                eprintln!(
+                    "BENCHMARK_RETURN latency_ms={:.3} discarded={}",
+                    started.elapsed().as_secs_f64() * 1000.0,
+                    !return_live
+                );
+                gtk::glib::ControlFlow::Break
+            } else {
+                gtk::glib::ControlFlow::Continue
+            }
+        });
+    }
 }
 
 fn start_live_state_acceptance(browser: Rc<RefCell<Browser>>) {
