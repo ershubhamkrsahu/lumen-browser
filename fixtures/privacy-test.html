@@ -1,0 +1,13 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Privacy Tracker Fixture</title>
+<script src="/privacy-good.js"></script>
+<script src="http://tracker.invalid/tracker.js"></script>
+<p id="result">good resource pending; tracker blocked status pending</p>
+<script>
+window.addEventListener('load', () => {
+  document.getElementById('result').textContent = window.goodResourceLoaded
+    ? 'good resource loaded; tracker did not execute'
+    : 'good resource failed';
+});
+</script>

@@ -6,6 +6,7 @@ use lumen_browser::{
 use std::{
     cell::RefCell,
     path::PathBuf,
+    ptr,
     rc::Rc,
     sync::{Arc, Mutex},
     time::Duration,
@@ -16,7 +17,9 @@ use tao::{
     platform::unix::WindowExtUnix,
     window::WindowBuilder,
 };
-use webkit2gtk::{PermissionRequestExt, WebContextExt, WebViewExt};
+use webkit2gtk::glib::{self, translate::ToGlibPtr};
+use webkit2gtk::{PermissionRequestExt, UserContentManagerExt, WebContextExt, WebViewExt};
+use webkit2gtk_sys as webkit_ffi;
 use wry::{NewWindowResponse, WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
 
 struct Tab {
@@ -44,6 +47,7 @@ struct Browser {
     search_provider: String,
     private_mode: bool,
     protection_enabled: bool,
+    protection_exceptions: Vec<String>,
 }
 
 fn main() -> wry::Result<()> {
@@ -141,6 +145,7 @@ fn main() -> wry::Result<()> {
         search_provider: data.search_provider,
         private_mode: std::env::var_os("LUMEN_PRIVATE").is_some(),
         protection_enabled: true,
+        protection_exceptions: Vec::new(),
     }));
     add_tab(&browser, active_url);
     for state in restored_background {
@@ -926,6 +931,13 @@ fn show_privacy(browser: &Rc<RefCell<Browser>>) {
     panel.set_margin_end(14);
     let protection = gtk::CheckButton::with_label("Tracking protection");
     protection.set_active(browser.borrow().protection_enabled);
+    let current_site = active_site(browser);
+    let site_exception = gtk::CheckButton::with_label("Disable protection for this site");
+    site_exception.set_active(
+        current_site
+            .as_ref()
+            .is_some_and(|site| browser.borrow().protection_exceptions.contains(site)),
+    );
     let scope = if browser.borrow().private_mode {
         "Private window: history, session restore, and cookies are discarded when it closes."
     } else {
@@ -933,6 +945,7 @@ fn show_privacy(browser: &Rc<RefCell<Browser>>) {
     };
     panel.pack_start(&gtk::Label::new(Some(scope)), false, false, 0);
     panel.pack_start(&protection, false, false, 0);
+    panel.pack_start(&site_exception, false, false, 0);
     panel.pack_start(
         &gtk::Label::new(Some(
             "Protection status is shown for the active site. WebKitGTK filter integration is being verified against this engine build.",
@@ -961,6 +974,26 @@ fn show_privacy(browser: &Rc<RefCell<Browser>>) {
         } else {
             "Tracking protection disabled"
         });
+        refresh_privacy_filters(&app);
+    });
+    let app = Rc::clone(browser);
+    site_exception.connect_toggled(move |button| {
+        let mut app = app.borrow_mut();
+        if let Some(site) = active_site_from_browser(&app) {
+            if button.is_active() {
+                if !app.protection_exceptions.contains(&site) {
+                    app.protection_exceptions.push(site);
+                }
+            } else {
+                app.protection_exceptions.retain(|item| item != &site);
+            }
+            refresh_privacy_filters(&app);
+            app.status.set_text(if button.is_active() {
+                "Tracking protection disabled for this site"
+            } else {
+                "Tracking protection restored for this site"
+            });
+        }
     });
     panel.pack_start(&clear_history, false, false, 0);
     panel.pack_start(&close, false, false, 0);
@@ -1349,8 +1382,113 @@ fn build_view(browser: &Rc<RefCell<Browser>>, id: u64, url: &str, content: &gtk:
             eprintln!("WEBKIT_SANDBOX enabled={}", context.is_sandbox_enabled());
         }
     }
+    let privacy_for_url = {
+        let app = browser.borrow();
+        app.protection_enabled
+            && !site_key(url).is_some_and(|site| app.protection_exceptions.contains(&site))
+    };
+    if privacy_for_url {
+        install_controlled_privacy_filter(&native);
+    }
     let _ = view.load_url(url);
     view
+}
+
+const CONTROLLED_FILTER: &str = r#"[
+  {"trigger":{"url-filter":"tracker","resource-type":["script","image","raw"]},"action":{"type":"block"}}
+]"#;
+
+unsafe extern "C" fn privacy_filter_saved(
+    source_object: *mut gobject_sys::GObject,
+    result: *mut gio_sys::GAsyncResult,
+    user_data: glib::ffi::gpointer,
+) {
+    let manager = Box::from_raw(user_data as *mut webkit2gtk::UserContentManager);
+    let mut error = ptr::null_mut();
+    let filter = webkit_ffi::webkit_user_content_filter_store_save_finish(
+        source_object as *mut webkit_ffi::WebKitUserContentFilterStore,
+        result,
+        &mut error,
+    );
+    if !filter.is_null() {
+        webkit_ffi::webkit_user_content_manager_add_filter(manager.to_glib_none().0, filter);
+        webkit_ffi::webkit_user_content_filter_unref(filter);
+    } else {
+        eprintln!("PRIVACY_FILTER_FAILED");
+    }
+    if !error.is_null() {
+        glib::ffi::g_error_free(error);
+    }
+}
+
+fn install_controlled_privacy_filter(native: &webkit2gtk::WebView) {
+    let Some(manager) = native.user_content_manager() else {
+        eprintln!("PRIVACY_FILTER_UNAVAILABLE");
+        return;
+    };
+    let filter_dir = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join("lumen-cache"))
+        .join("lumen-browser/filters");
+    let _ = std::fs::create_dir_all(&filter_dir);
+    let Some(path) = filter_dir.to_str() else {
+        return;
+    };
+    let Ok(path) = std::ffi::CString::new(path) else {
+        return;
+    };
+    let Ok(identifier) = std::ffi::CString::new("lumen-controlled-tracker") else {
+        return;
+    };
+    let bytes = glib::Bytes::from_static(CONTROLLED_FILTER.as_bytes());
+    unsafe {
+        let store = webkit_ffi::webkit_user_content_filter_store_new(path.as_ptr());
+        if store.is_null() {
+            eprintln!("PRIVACY_FILTER_UNAVAILABLE");
+            return;
+        }
+        webkit_ffi::webkit_user_content_filter_store_save(
+            store,
+            identifier.as_ptr(),
+            bytes.to_glib_none().0,
+            ptr::null_mut(),
+            Some(privacy_filter_saved),
+            Box::into_raw(Box::new(manager)) as glib::ffi::gpointer,
+        );
+    }
+}
+
+fn active_site(browser: &Rc<RefCell<Browser>>) -> Option<String> {
+    active_site_from_browser(&browser.borrow())
+}
+
+fn active_site_from_browser(browser: &Browser) -> Option<String> {
+    browser
+        .active_id
+        .and_then(|id| browser.tabs.iter().find(|tab| tab.id == id))
+        .and_then(|tab| site_key(&tab.state.url))
+}
+
+fn site_key(url: &str) -> Option<String> {
+    let after_scheme = url.split_once("://")?.1;
+    Some(after_scheme.split('/').next()?.to_ascii_lowercase())
+}
+
+fn refresh_privacy_filters(browser: &Browser) {
+    for tab in &browser.tabs {
+        let Some(view) = tab.view.as_ref() else {
+            continue;
+        };
+        let Some(manager) = view.webview().user_content_manager() else {
+            continue;
+        };
+        manager.remove_all_filters();
+        let exempt = site_key(&tab.state.url)
+            .is_some_and(|site| browser.protection_exceptions.contains(&site));
+        if browser.protection_enabled && !exempt {
+            install_controlled_privacy_filter(&view.webview());
+        }
+    }
 }
 
 fn discard_oldest_background(browser: &Rc<RefCell<Browser>>) {
