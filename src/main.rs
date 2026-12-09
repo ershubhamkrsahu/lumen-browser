@@ -950,9 +950,7 @@ fn show_main_menu(browser: &Rc<RefCell<Browser>>, _anchor: &gtk::Button) {
     discard.connect_activate(move |_| discard_oldest_background(&app));
     let app = Rc::clone(browser);
     close.connect_activate(move |_| {
-        if let Some(id) = app.borrow().active_id {
-            close_tab(&app, id);
-        }
+        close_active_tab(&app);
     });
     let app = Rc::clone(browser);
     reopen.connect_activate(move |_| reopen_closed_tab(&app));
@@ -995,9 +993,7 @@ fn handle_shortcut(
         ("t", false) => add_tab(browser, new_tab_url(browser)),
         ("t", true) => reopen_closed_tab(browser),
         ("w", false) => {
-            if let Some(id) = browser.borrow().active_id {
-                close_tab(browser, id);
-            }
+            close_active_tab(browser);
         }
         ("tab" | "iso_left_tab", shift) => cycle_tab(browser, !shift),
         _ => return gtk::glib::Propagation::Proceed,
@@ -3827,6 +3823,15 @@ fn close_tab(browser: &Rc<RefCell<Browser>>, id: u64) {
         let replacement = app.tabs[index.saturating_sub(1)].id;
         drop(app);
         switch_tab(browser, replacement);
+    }
+}
+
+fn close_active_tab(browser: &Rc<RefCell<Browser>>) {
+    // Snapshot the ID in its own scope: keeping the temporary immutable
+    // RefCell borrow alive through `close_tab` panics when it borrows mutably.
+    let active_id = { browser.borrow().active_id };
+    if let Some(id) = active_id {
+        close_tab(browser, id);
     }
 }
 

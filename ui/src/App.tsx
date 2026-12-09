@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import type { CSSProperties } from 'react';
 import { ArrowLeft, ArrowRight, AudioLines, Command, Download, Ellipsis, Globe2, History, LayoutPanelLeft, LoaderCircle, LockKeyhole, Menu, MonitorDown, PanelLeftClose, PanelLeftOpen, Plus, RotateCw, Search, Settings2, ShieldCheck, Sparkles, X } from 'lucide-react';
 import type { BrowserBridge, BrowserState, BrowserTab } from './types';
+import { activeTabJustBecameInactive } from './tabMenuState';
 import './styles.css';
 
 export function BrowserShell({ bridge }: { bridge: BrowserBridge }) {
@@ -102,11 +103,20 @@ function TabItem({ tab, bridge, onActivate, onClose }: { tab: BrowserTab; bridge
   const [groupName, setGroupName] = useState(tab.group ?? '');
   const [menuStyle, setMenuStyle] = useState<CSSProperties>({});
   const itemRef = useRef<HTMLDivElement>(null);
+  const menuTriggerRef = useRef<HTMLButtonElement>(null);
+  const wasActiveRef = useRef(!!tab.active);
+  useEffect(() => {
+    if (activeTabJustBecameInactive(wasActiveRef.current, !!tab.active)) {
+      setMenuOpen(false);
+      setGroupEntryOpen(false);
+    }
+    wasActiveRef.current = !!tab.active;
+  }, [tab.active]);
   useEffect(() => {
     if (!menuOpen) return;
-    const dismiss = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); setMenuOpen(false); setGroupEntryOpen(false); } };
-    const outside = (event: PointerEvent) => { if (!itemRef.current?.contains(event.target as Node)) setMenuOpen(false); };
-    const resize = () => setMenuOpen(false);
+    const dismiss = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); setMenuOpen(false); setGroupEntryOpen(false); menuTriggerRef.current?.focus(); } };
+    const outside = (event: PointerEvent) => { if (!itemRef.current?.contains(event.target as Node)) { setMenuOpen(false); setGroupEntryOpen(false); } };
+    const resize = () => { setMenuOpen(false); setGroupEntryOpen(false); };
     window.addEventListener('keydown', dismiss);
     window.addEventListener('pointerdown', outside);
     window.addEventListener('resize', resize);
@@ -119,9 +129,9 @@ function TabItem({ tab, bridge, onActivate, onClose }: { tab: BrowserTab; bridge
   };
   return <div className={`tab-item ${tab.active ? 'active' : ''} ${tab.status ?? ''}`} ref={itemRef}>
     <button className="tab-main" onClick={onActivate}><span className="favicon"><Globe2 size={12} /></span><span className="tab-title">{tab.title}</span>{tab.pinned && <span className="pin-marker" aria-label="Pinned">•</span>}{tab.status === 'audio' && <AudioLines size={12} />}{tab.status === 'unread' && <i className="unread-dot" />}</button>
-    <button className="tab-menu-trigger" aria-label={`Tab actions for ${tab.title}`} title="Tab actions" aria-expanded={menuOpen} onClick={() => { if (!menuOpen) { const rect = itemRef.current?.getBoundingClientRect(); if (rect) { const height = tab.group ? 112 : 80; const below = rect.bottom + height + 4 <= window.innerHeight; setMenuStyle({ position: 'fixed', top: below ? rect.bottom + 4 : Math.max(4, rect.top - height - 4), right: Math.max(4, window.innerWidth - rect.right) }); } } setMenuOpen((open) => !open); }}><Ellipsis size={14} /></button>
+    <button ref={menuTriggerRef} className="tab-menu-trigger" aria-label={`Tab actions for ${tab.title}`} title="Tab actions" aria-expanded={menuOpen} onClick={() => { if (menuOpen) { setMenuOpen(false); setGroupEntryOpen(false); return; } const rect = itemRef.current?.getBoundingClientRect(); if (rect) { const height = tab.group ? 112 : 80; const below = rect.bottom + height + 4 <= window.innerHeight; setMenuStyle({ position: 'fixed', top: below ? rect.bottom + 4 : Math.max(4, rect.top - height - 4), right: Math.max(4, window.innerWidth - rect.right) }); } setMenuOpen(true); }}><Ellipsis size={14} /></button>
     <button className="tab-close" onClick={onClose} aria-label={`Close ${tab.title}`}><X size={13} /></button>
-    {menuOpen && <div className="tab-context-menu" role="menu" style={menuStyle}><button role="menuitem" onClick={() => { bridge.dispatch({ type: 'togglePinned', id: tab.id }); setMenuOpen(false); }}>{tab.pinned ? 'Unpin tab' : 'Pin tab'}</button><button role="menuitem" onClick={() => setGroupEntryOpen((open) => !open)}>{tab.group ? `Move from ${tab.group}…` : 'Add to group…'}</button>{groupEntryOpen && <form className="group-entry" onSubmit={(event) => { event.preventDefault(); saveGroup(); }}><input autoFocus aria-label="Tab group name" maxLength={32} value={groupName} onChange={(event) => setGroupName(event.target.value)} placeholder="Group name" /><button type="submit">Save</button></form>}{tab.group && <button role="menuitem" onClick={() => { bridge.dispatch({ type: 'setTabGroup', id: tab.id, name: null }); setMenuOpen(false); }}>Remove from group</button>}</div>}
+    {menuOpen && <div className="tab-context-menu" role="menu" style={menuStyle}><button role="menuitem" onClick={() => { bridge.dispatch({ type: 'togglePinned', id: tab.id }); setMenuOpen(false); setGroupEntryOpen(false); }}>{tab.pinned ? 'Unpin tab' : 'Pin tab'}</button><button role="menuitem" onClick={() => setGroupEntryOpen((open) => !open)}>{tab.group ? `Move from ${tab.group}…` : 'Add to group…'}</button>{groupEntryOpen && <form className="group-entry" onSubmit={(event) => { event.preventDefault(); saveGroup(); }}><input autoFocus aria-label="Tab group name" maxLength={32} value={groupName} onChange={(event) => setGroupName(event.target.value)} placeholder="Group name" /><button type="submit">Save</button></form>}{tab.group && <button role="menuitem" onClick={() => { bridge.dispatch({ type: 'setTabGroup', id: tab.id, name: null }); setMenuOpen(false); setGroupEntryOpen(false); }}>Remove from group</button>}</div>}
   </div>;
 }
 function CommandPalette({ tabs, query, setQuery, onClose, onActivate, onNewTab }: { tabs: BrowserTab[]; query: string; setQuery: (v: string) => void; onClose: () => void; onActivate: (id: string) => void; onNewTab: () => void }) { return <div className="backdrop" onMouseDown={onClose}><section className="palette" onMouseDown={(event) => event.stopPropagation()}><div className="palette-search"><Search size={17} /><input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search commands and open tabs" /></div><div className="palette-group">Tabs</div>{tabs.map((tab) => <button className="palette-row" key={tab.id} onClick={() => onActivate(tab.id)}><Globe2 size={15} /><span>{tab.title}</span><small>{tab.host}</small><kbd>↵</kbd></button>)}<div className="palette-group">Actions</div><button className="palette-row" onClick={onNewTab}><Plus size={15} /><span>New tab</span><kbd>⌘T</kbd></button><button className="palette-row" onClick={onClose}><LayoutPanelLeft size={15} /><span>Toggle split view</span></button></section></div>; }
