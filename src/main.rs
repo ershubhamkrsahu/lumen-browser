@@ -1,5 +1,5 @@
 use gtk::prelude::*;
-use lumen_browser::{SessionState, TabState};
+use lumen_browser::{save_session_atomic, SessionState, TabState};
 use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
 use tao::{
     event::{Event, WindowEvent},
@@ -146,6 +146,10 @@ fn add_tab(browser: &Rc<RefCell<Browser>>, url: String) {
                 if let Some(tab) = app.tabs.iter_mut().find(|tab| tab.id == id) {
                     tab.state.url = loaded_url.clone();
                 }
+                if let Some(tab) = app.session.tabs.iter_mut().find(|tab| tab.id == id) {
+                    tab.url = loaded_url.clone();
+                }
+                persist_session(&app);
                 if app.active_id == Some(id) {
                     app.address.set_text(&loaded_url);
                     app.status.set_text("Loaded controlled fixture");
@@ -158,6 +162,10 @@ fn add_tab(browser: &Rc<RefCell<Browser>>, url: String) {
                 tab.state.title = title.clone();
                 tab.tab_button.set_label(&format!("{}  ×", title));
             }
+            if let Some(tab) = app.session.tabs.iter_mut().find(|tab| tab.id == id) {
+                tab.title = title;
+            }
+            persist_session(&app);
         })
         .with_navigation_handler(move |candidate| {
             let allowed = allowed_navigation(&candidate);
@@ -201,6 +209,7 @@ fn add_tab(browser: &Rc<RefCell<Browser>>, url: String) {
             tab_button: tab_button.clone(),
             tab_container: tab_button_box.clone(),
         });
+        persist_session(&app);
     }
     let app = Rc::clone(browser);
     tab_button.connect_clicked(move |_| switch_tab(&app, id));
@@ -243,6 +252,7 @@ fn close_tab(browser: &Rc<RefCell<Browser>>, id: u64) {
     let closed = app.tabs.remove(index);
     app.tab_bar.remove(&closed.tab_container);
     app.session.close_tab(index);
+    persist_session(&app);
     if was_active {
         let replacement = app.tabs[index.saturating_sub(1)].id;
         drop(app);
@@ -282,4 +292,15 @@ fn fixture_url(name: &str) -> String {
         .join("fixtures")
         .join(name);
     format!("file://{}", path.display())
+}
+
+fn persist_session(browser: &Browser) {
+    let path = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+        .join("lumen-browser-session.json");
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = save_session_atomic(&path, &browser.session);
 }
