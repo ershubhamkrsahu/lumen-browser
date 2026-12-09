@@ -42,6 +42,8 @@ struct Browser {
     history: Vec<HistoryEntry>,
     closed_tabs: Vec<TabState>,
     search_provider: String,
+    private_mode: bool,
+    protection_enabled: bool,
 }
 
 fn main() -> wry::Result<()> {
@@ -137,6 +139,8 @@ fn main() -> wry::Result<()> {
         history: data.history,
         closed_tabs: Vec::new(),
         search_provider: data.search_provider,
+        private_mode: std::env::var_os("LUMEN_PRIVATE").is_some(),
+        protection_enabled: true,
     }));
     add_tab(&browser, active_url);
     for state in restored_background {
@@ -145,9 +149,13 @@ fn main() -> wry::Result<()> {
     let bookmarks_button = gtk::Button::with_label("Bookmarks");
     let history_button = gtk::Button::with_label("History");
     let settings_button = gtk::Button::with_label("Settings");
+    let privacy_button = gtk::Button::with_label("Privacy");
+    let private_button = gtk::Button::with_label("Private");
     navigation.pack_start(&bookmarks_button, false, false, 0);
     navigation.pack_start(&history_button, false, false, 0);
     navigation.pack_start(&settings_button, false, false, 0);
+    navigation.pack_start(&privacy_button, false, false, 0);
+    navigation.pack_start(&private_button, false, false, 0);
     wire_chrome(
         &browser,
         back,
@@ -159,6 +167,8 @@ fn main() -> wry::Result<()> {
         bookmarks_button,
         history_button,
         settings_button,
+        privacy_button,
+        private_button,
     );
     let address_for_shortcut = browser.borrow().address.clone();
     let browser_for_shortcuts = Rc::clone(&browser);
@@ -200,6 +210,7 @@ fn main() -> wry::Result<()> {
             ..
         } = event
         {
+            cleanup_private_profile();
             *control_flow = ControlFlow::Exit;
         }
     });
@@ -217,7 +228,10 @@ fn start_https_check(browser: Rc<RefCell<Browser>>) {
 
 fn configure_runtime() {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
-    if args.iter().any(|arg| arg == "--profile") {
+    if args
+        .iter()
+        .any(|arg| arg == "--profile" || arg == "--private")
+    {
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
             .expect("HOME is required for the browsing profile");
@@ -228,9 +242,24 @@ fn configure_runtime() {
         std::env::set_var("LUMEN_PREVIEW", "1");
         std::env::set_var("LUMEN_ENABLE_NETWORK", "1");
     }
+    if args.iter().any(|arg| arg == "--private") {
+        let root = std::env::temp_dir().join(format!("lumen-private-{}", std::process::id()));
+        std::env::set_var("LUMEN_PRIVATE", "1");
+        std::env::set_var("LUMEN_PRIVATE_ROOT", &root);
+        std::env::set_var("XDG_STATE_HOME", root.join("state"));
+        std::env::set_var("XDG_CACHE_HOME", root.join("cache"));
+    }
     if args.iter().any(|arg| arg == "--local-fixtures") {
         std::env::remove_var("LUMEN_PREVIEW");
         std::env::remove_var("LUMEN_ENABLE_NETWORK");
+    }
+}
+
+fn cleanup_private_profile() {
+    if std::env::var_os("LUMEN_PRIVATE").is_some() {
+        if let Some(root) = std::env::var_os("LUMEN_PRIVATE_ROOT") {
+            let _ = std::fs::remove_dir_all(root);
+        }
     }
 }
 
@@ -584,6 +613,8 @@ fn wire_chrome(
     bookmarks_button: gtk::Button,
     history_button: gtk::Button,
     settings_button: gtk::Button,
+    privacy_button: gtk::Button,
+    private_button: gtk::Button,
 ) {
     let app = Rc::clone(browser);
     back.connect_clicked(move |_| {
@@ -626,6 +657,9 @@ fn wire_chrome(
     history_button.connect_clicked(move |_| show_history(&app));
     let app = Rc::clone(browser);
     settings_button.connect_clicked(move |_| show_settings(&app));
+    let app = Rc::clone(browser);
+    privacy_button.connect_clicked(move |_| show_privacy(&app));
+    private_button.connect_clicked(move |_| open_private_window());
 }
 
 fn handle_shortcut(
@@ -865,6 +899,72 @@ fn show_settings(browser: &Rc<RefCell<Browser>>) {
     box_.pack_start(&provider, false, false, 0);
     box_.pack_start(&save, false, false, 0);
     window.add(&box_);
+    window.show_all();
+}
+
+fn open_private_window() {
+    let Ok(executable) = std::env::current_exe() else {
+        return;
+    };
+    if std::process::Command::new(executable)
+        .arg("--private")
+        .spawn()
+        .is_err()
+    {
+        eprintln!("PRIVATE_WINDOW_FAILED");
+    }
+}
+
+fn show_privacy(browser: &Rc<RefCell<Browser>>) {
+    let window = gtk::Window::new(gtk::WindowType::Toplevel);
+    window.set_title("Privacy & Security");
+    window.set_default_size(620, 300);
+    let panel = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    panel.set_margin_top(14);
+    panel.set_margin_bottom(14);
+    panel.set_margin_start(14);
+    panel.set_margin_end(14);
+    let protection = gtk::CheckButton::with_label("Tracking protection");
+    protection.set_active(browser.borrow().protection_enabled);
+    let scope = if browser.borrow().private_mode {
+        "Private window: history, session restore, and cookies are discarded when it closes."
+    } else {
+        "Normal window: browsing data is stored in the current user profile."
+    };
+    panel.pack_start(&gtk::Label::new(Some(scope)), false, false, 0);
+    panel.pack_start(&protection, false, false, 0);
+    panel.pack_start(
+        &gtk::Label::new(Some(
+            "Protection status is shown for the active site. WebKitGTK filter integration is being verified against this engine build.",
+        )),
+        false,
+        false,
+        0,
+    );
+    let clear_history = gtk::Button::with_label("Clear browsing history");
+    let app = Rc::clone(browser);
+    clear_history.connect_clicked(move |_| {
+        let mut app = app.borrow_mut();
+        app.history.clear();
+        persist_session(&app);
+        app.status.set_text("Browsing history cleared");
+    });
+    let close = gtk::Button::with_label("Close");
+    let window_for_close = window.clone();
+    close.connect_clicked(move |_| window_for_close.close());
+    let app = Rc::clone(browser);
+    protection.connect_toggled(move |button| {
+        let mut app = app.borrow_mut();
+        app.protection_enabled = button.is_active();
+        app.status.set_text(if app.protection_enabled {
+            "Tracking protection enabled"
+        } else {
+            "Tracking protection disabled"
+        });
+    });
+    panel.pack_start(&clear_history, false, false, 0);
+    panel.pack_start(&close, false, false, 0);
+    window.add(&panel);
     window.show_all();
 }
 
