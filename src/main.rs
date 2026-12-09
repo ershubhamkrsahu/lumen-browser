@@ -96,6 +96,23 @@ fn main() -> wry::Result<()> {
         add_metadata_tab(&browser, state);
     }
     wire_chrome(&browser, back, forward, reload, go, new_tab, discard);
+    let address_for_shortcut = browser.borrow().address.clone();
+    window
+        .gtk_window()
+        .connect_key_press_event(move |_, event| {
+            let is_ctrl_l = event.state().contains(gtk::gdk::ModifierType::CONTROL_MASK)
+                && event
+                    .keyval()
+                    .name()
+                    .is_some_and(|name| name.eq_ignore_ascii_case("l"));
+            if is_ctrl_l {
+                address_for_shortcut.grab_focus();
+                address_for_shortcut.select_region(0, -1);
+                gtk::glib::Propagation::Stop
+            } else {
+                gtk::glib::Propagation::Proceed
+            }
+        });
     root.show_all();
     event_loop.run(move |event, _, control_flow| {
         *control_flow =
