@@ -1713,9 +1713,21 @@ fn install_react_chrome(
     toolbar_host.set_size_request(-1, 56);
     let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     let sidebar_host = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    sidebar_host.set_size_request(240, -1);
-    body.pack_start(&sidebar_host, false, false, 0);
-    body.pack_start(content, true, true, 0);
+    sidebar_host.set_size_request(
+        if browser.borrow().preferences.sidebar_collapsed {
+            52
+        } else {
+            240
+        },
+        -1,
+    );
+    if browser.borrow().preferences.sidebar_side == "right" {
+        body.pack_start(content, true, true, 0);
+        body.pack_start(&sidebar_host, false, false, 0);
+    } else {
+        body.pack_start(&sidebar_host, false, false, 0);
+        body.pack_start(content, true, true, 0);
+    }
     root.pack_start(&toolbar_host, false, false, 0);
     root.pack_start(&body, true, true, 0);
     let shell_views = Rc::new(RefCell::new(Vec::<WebView>::new()));
@@ -1833,7 +1845,55 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
             }
         }),
         bridge::BrowserCommand::ToggleDevTools => {}
-        bridge::BrowserCommand::SetPreference { key: _, value: _ } => {}
+        bridge::BrowserCommand::SetPreference { key, value } => {
+            let changed = {
+                let mut app = browser.borrow_mut();
+                let changed = match key.as_str() {
+                    "theme" => value
+                        .as_str()
+                        .filter(|v| matches!(*v, "dark" | "light" | "system"))
+                        .map(|v| app.preferences.theme = v.to_string())
+                        .is_some(),
+                    "accent" => value
+                        .as_str()
+                        .filter(|v| {
+                            matches!(
+                                *v,
+                                "#6366F1" | "#10B981" | "#F59E0B" | "#F43F5E" | "#6B7280"
+                            )
+                        })
+                        .map(|v| app.preferences.accent = v.to_string())
+                        .is_some(),
+                    "layout" => value
+                        .as_str()
+                        .filter(|v| matches!(*v, "vertical" | "compact"))
+                        .map(|v| app.preferences.layout = v.to_string())
+                        .is_some(),
+                    "sidebarSide" => value
+                        .as_str()
+                        .filter(|v| matches!(*v, "left" | "right"))
+                        .map(|v| app.preferences.sidebar_side = v.to_string())
+                        .is_some(),
+                    "sidebarCollapsed" => value
+                        .as_bool()
+                        .map(|v| app.preferences.sidebar_collapsed = v)
+                        .is_some(),
+                    "density" => value
+                        .as_str()
+                        .filter(|v| matches!(*v, "compact" | "comfortable"))
+                        .map(|v| app.preferences.density = v.to_string())
+                        .is_some(),
+                    _ => false,
+                };
+                if changed {
+                    persist_session(&app);
+                }
+                changed
+            };
+            if changed {
+                eprintln!("PREFERENCE_CHANGED");
+            }
+        }
     }
 }
 
@@ -1847,8 +1907,13 @@ fn shell_state(browser: &Browser) -> serde_json::Value {
         "workspaces": [{"id":"default","name":"Research","color":"#6366F1"}],
         "activeWorkspaceId":"default", "canBack":false, "canForward":false,
         "isLoading": browser.status.text().contains("Loading"), "isPrivate": browser.private_mode,
-        "sidebarCollapsed":false, "layout":"vertical", "theme":"dark", "accent":"#6366F1",
-        "sidebarSide":"left", "downloads":[],
+        "sidebarCollapsed":browser.preferences.sidebar_collapsed,
+        "layout":browser.preferences.layout,
+        "theme":browser.preferences.theme,
+        "accent":browser.preferences.accent,
+        "sidebarSide":browser.preferences.sidebar_side,
+        "density":browser.preferences.density,
+        "downloads":[],
         "engine":{"trackerCount":null,"sandbox":true,"memoryMiB":null}
     })
 }

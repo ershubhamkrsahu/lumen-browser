@@ -9,10 +9,38 @@ pub struct Preferences {
     pub default_zoom: f64,
     #[serde(default)]
     pub site_zoom: BTreeMap<String, f64>,
+    #[serde(default = "default_theme")]
+    pub theme: String,
+    #[serde(default = "default_accent")]
+    pub accent: String,
+    #[serde(default = "default_layout")]
+    pub layout: String,
+    #[serde(default = "default_sidebar_side")]
+    pub sidebar_side: String,
+    #[serde(default)]
+    pub sidebar_collapsed: bool,
+    #[serde(default = "default_density")]
+    pub density: String,
 }
 
 fn default_zoom() -> f64 {
     1.0
+}
+
+fn default_theme() -> String {
+    "dark".into()
+}
+fn default_accent() -> String {
+    "#6366F1".into()
+}
+fn default_layout() -> String {
+    "vertical".into()
+}
+fn default_sidebar_side() -> String {
+    "left".into()
+}
+fn default_density() -> String {
+    "comfortable".into()
 }
 
 impl Default for Preferences {
@@ -20,6 +48,12 @@ impl Default for Preferences {
         Self {
             default_zoom: default_zoom(),
             site_zoom: BTreeMap::new(),
+            theme: default_theme(),
+            accent: default_accent(),
+            layout: default_layout(),
+            sidebar_side: default_sidebar_side(),
+            sidebar_collapsed: false,
+            density: default_density(),
         }
     }
 }

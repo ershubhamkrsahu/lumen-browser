@@ -30,6 +30,7 @@ export interface BrowserState {
   theme: Theme;
   accent: string;
   sidebarSide: 'left' | 'right';
+  density: 'compact' | 'comfortable';
   downloads: Download[];
   engine: { trackerCount: number | null; sandbox: boolean; memoryMiB: number | null };
 }
