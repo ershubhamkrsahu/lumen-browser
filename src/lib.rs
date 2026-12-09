@@ -48,6 +48,30 @@ impl DiscardEligibility {
     }
 }
 
+/// Select the least-recently-used live background tab once the inactive-view
+/// cap is exceeded. Unknown or dirty tabs are deliberately not candidates.
+pub fn choose_lru_victim(
+    tabs: &[TabState],
+    active_id: u64,
+    max_live_inactive: usize,
+) -> Option<u64> {
+    let live_inactive = tabs
+        .iter()
+        .filter(|tab| {
+            tab.id != active_id && tab.residency == TabResidency::Live && tab.form_state.is_empty()
+        })
+        .count();
+    if live_inactive <= max_live_inactive {
+        return None;
+    }
+    tabs.iter()
+        .filter(|tab| {
+            tab.id != active_id && tab.residency == TabResidency::Live && tab.form_state.is_empty()
+        })
+        .min_by_key(|tab| tab.last_used)
+        .map(|tab| tab.id)
+}
+
 impl SessionState {
     pub fn new(url: impl Into<String>) -> Self {
         Self {

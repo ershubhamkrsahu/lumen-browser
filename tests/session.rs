@@ -1,4 +1,7 @@
-use lumen_browser::{decode_session, encode_session, DiscardEligibility, SessionState};
+use lumen_browser::{
+    choose_lru_victim, decode_session, encode_session, DiscardEligibility, SessionState,
+    TabResidency, TabState,
+};
 
 #[test]
 fn tabs_close_without_losing_the_last_tab() {
@@ -53,4 +56,63 @@ fn discard_protects_active_and_unsaved_work() {
         private_session: false
     }
     .allowed());
+}
+
+#[test]
+fn lru_policy_keeps_active_and_dirty_tabs() {
+    let tabs = vec![
+        TabState {
+            id: 1,
+            title: "A".into(),
+            url: "a".into(),
+            scroll_y: 0,
+            form_state: String::new(),
+            residency: TabResidency::Live,
+            last_used: 30,
+        },
+        TabState {
+            id: 2,
+            title: "B".into(),
+            url: "b".into(),
+            scroll_y: 0,
+            form_state: String::new(),
+            residency: TabResidency::Live,
+            last_used: 10,
+        },
+        TabState {
+            id: 3,
+            title: "C".into(),
+            url: "c".into(),
+            scroll_y: 0,
+            form_state: "dirty".into(),
+            residency: TabResidency::Live,
+            last_used: 1,
+        },
+        TabState {
+            id: 4,
+            title: "D".into(),
+            url: "d".into(),
+            scroll_y: 0,
+            form_state: String::new(),
+            residency: TabResidency::Live,
+            last_used: 20,
+        },
+    ];
+    assert_eq!(choose_lru_victim(&tabs, 1, 1), Some(2));
+    assert_eq!(choose_lru_victim(&tabs, 1, 3), None);
+}
+
+#[test]
+fn lru_policy_does_not_evict_when_switching_within_cap() {
+    let mut tabs = SessionState::new("a").tabs;
+    tabs.push(TabState {
+        id: 2,
+        title: "B".into(),
+        url: "b".into(),
+        scroll_y: 0,
+        form_state: String::new(),
+        residency: TabResidency::Live,
+        last_used: 1,
+    });
+    assert_eq!(choose_lru_victim(&tabs, 1, 1), None);
 }
