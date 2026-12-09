@@ -47,6 +47,22 @@ Settings is opened from the native toolbar. Its search field recognizes
 and persist, while category rows identify controls still awaiting their engine
 or UI implementation.
 
+The browser chrome uses native GTK 3.24 widgets and symbolic icons. The active
+tab has a selected-color outline, the address bar expands between navigation
+and site controls, and private windows show a persistent `Private window`
+label. Icon-only controls expose accessible names and tooltips. For a clean UI
+demo using disposable local state, run:
+
+```sh
+state_dir=$(mktemp -d /tmp/lumen-ui-state-XXXXXX)
+XDG_STATE_HOME="$state_dir" XDG_CACHE_HOME="$state_dir/cache" \
+  LUMEN_UI_DEMO=1 ./target/release/lumen-browser
+```
+
+Reference captures from the release build are kept in `artifacts/ui-five-tabs.png`,
+`artifacts/ui-settings-dark.png`, `artifacts/ui-settings-light.png`, and
+`artifacts/ui-privacy-dark.png`.
+
 The managed host has Rust installed. Its WebKitGTK runtime was unpacked into a user-local sysroot for compilation, but runtime helper paths are absolute; a normal host should install the distro `webkit2gtk-4.1` package instead.
 
 ## Benchmark
