@@ -156,11 +156,13 @@ fn main() -> wry::Result<()> {
     let settings_button = gtk::Button::with_label("Settings");
     let privacy_button = gtk::Button::with_label("Privacy");
     let private_button = gtk::Button::with_label("Private");
+    let about_button = gtk::Button::with_label("About");
     navigation.pack_start(&bookmarks_button, false, false, 0);
     navigation.pack_start(&history_button, false, false, 0);
     navigation.pack_start(&settings_button, false, false, 0);
     navigation.pack_start(&privacy_button, false, false, 0);
     navigation.pack_start(&private_button, false, false, 0);
+    navigation.pack_start(&about_button, false, false, 0);
     wire_chrome(
         &browser,
         back,
@@ -174,6 +176,7 @@ fn main() -> wry::Result<()> {
         settings_button,
         privacy_button,
         private_button,
+        about_button,
     );
     let address_for_shortcut = browser.borrow().address.clone();
     let browser_for_shortcuts = Rc::clone(&browser);
@@ -620,6 +623,7 @@ fn wire_chrome(
     settings_button: gtk::Button,
     privacy_button: gtk::Button,
     private_button: gtk::Button,
+    about_button: gtk::Button,
 ) {
     let app = Rc::clone(browser);
     back.connect_clicked(move |_| {
@@ -665,6 +669,7 @@ fn wire_chrome(
     let app = Rc::clone(browser);
     privacy_button.connect_clicked(move |_| show_privacy(&app));
     private_button.connect_clicked(move |_| open_private_window());
+    about_button.connect_clicked(move |_| show_about());
 }
 
 fn handle_shortcut(
@@ -884,6 +889,17 @@ fn show_settings(browser: &Rc<RefCell<Browser>>) {
     let provider = gtk::Entry::new();
     provider.set_text(&browser.borrow().search_provider);
     let save = gtk::Button::with_label("Save");
+    let theme_label = gtk::Label::new(Some("Browser chrome theme:"));
+    let theme_buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let system_theme = gtk::Button::with_label("System");
+    let light_theme = gtk::Button::with_label("Light");
+    let dark_theme = gtk::Button::with_label("Dark");
+    theme_buttons.pack_start(&system_theme, false, false, 0);
+    theme_buttons.pack_start(&light_theme, false, false, 0);
+    theme_buttons.pack_start(&dark_theme, false, false, 0);
+    system_theme.connect_clicked(|_| set_chrome_theme(false));
+    light_theme.connect_clicked(|_| set_chrome_theme(false));
+    dark_theme.connect_clicked(|_| set_chrome_theme(true));
     let app = Rc::clone(browser);
     let window_for_save = window.clone();
     let provider_for_save = provider.clone();
@@ -902,8 +918,58 @@ fn show_settings(browser: &Rc<RefCell<Browser>>) {
         window_for_save.close();
     });
     box_.pack_start(&provider, false, false, 0);
+    box_.pack_start(&theme_label, false, false, 0);
+    box_.pack_start(&theme_buttons, false, false, 0);
     box_.pack_start(&save, false, false, 0);
     window.add(&box_);
+    window.show_all();
+}
+
+fn set_chrome_theme(dark: bool) {
+    if let Some(settings) = gtk::Settings::default() {
+        settings.set_property("gtk-application-prefer-dark-theme", dark);
+    }
+}
+
+fn show_about() {
+    let major = unsafe { webkit_ffi::webkit_get_major_version() };
+    let minor = unsafe { webkit_ffi::webkit_get_minor_version() };
+    let micro = unsafe { webkit_ffi::webkit_get_micro_version() };
+    let window = gtk::Window::new(gtk::WindowType::Toplevel);
+    window.set_title("About Lumen Browser");
+    window.set_default_size(520, 260);
+    let panel = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    panel.set_margin_top(16);
+    panel.set_margin_bottom(16);
+    panel.set_margin_start(16);
+    panel.set_margin_end(16);
+    panel.pack_start(
+        &gtk::Label::new(Some(&format!(
+            "Lumen Browser 0.1.0\nWebKitGTK {major}.{minor}.{micro}\nRenderer sandbox: forced and verified at startup"
+        ))),
+        false,
+        false,
+        0,
+    );
+    panel.pack_start(
+        &gtk::Label::new(Some(
+            "Secure DNS: system-managed by systemd-resolved; Lumen does not override the resolver or enable DNS-over-HTTPS.",
+        )),
+        false,
+        false,
+        0,
+    );
+    panel.pack_start(
+        &gtk::Label::new(Some(&format!("Profile state: {}", data_path().display()))),
+        false,
+        false,
+        0,
+    );
+    let close = gtk::Button::with_label("Close");
+    let window_for_close = window.clone();
+    close.connect_clicked(move |_| window_for_close.close());
+    panel.pack_start(&close, false, false, 0);
+    window.add(&panel);
     window.show_all();
 }
 
