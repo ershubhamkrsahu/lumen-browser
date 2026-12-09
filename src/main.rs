@@ -1,6 +1,12 @@
 use gtk::prelude::*;
 use lumen_browser::{save_session_atomic, SessionState, TabResidency, TabState};
-use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
+use std::{
+    cell::RefCell,
+    path::PathBuf,
+    rc::Rc,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tao::{
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoop},
@@ -114,6 +120,9 @@ fn main() -> wry::Result<()> {
             }
         });
     root.show_all();
+    if std::env::var("LUMEN_ACCEPTANCE").as_deref() == Ok("live-state") {
+        start_live_state_acceptance(Rc::clone(&browser));
+    }
     event_loop.run(move |event, _, control_flow| {
         *control_flow =
             ControlFlow::WaitUntil(std::time::Instant::now() + Duration::from_millis(50));
@@ -124,6 +133,103 @@ fn main() -> wry::Result<()> {
         {
             *control_flow = ControlFlow::Exit;
         }
+    });
+}
+
+fn start_live_state_acceptance(browser: Rc<RefCell<Browser>>) {
+    let phase = Rc::new(std::cell::Cell::new(0_u8));
+    let page_b_id = Rc::new(std::cell::Cell::new(None::<u64>));
+    let result_a = Arc::new(Mutex::new(None::<String>));
+    let result_b = Arc::new(Mutex::new(None::<String>));
+    gtk::glib::timeout_add_local(Duration::from_millis(1200), move || match phase.get() {
+        0 => {
+            with_active(&browser, |tab| {
+                if let Some(view) = tab.view.as_ref() {
+                    let _ = view.evaluate_script(
+                            "document.getElementById('draft').value='A unsaved'; window.scrollTo(0,420);",
+                        );
+                }
+            });
+            add_tab(&browser, fixture_url("page-b.html"));
+            let id = browser.borrow().active_id.expect("new tab is active");
+            page_b_id.set(Some(id));
+            phase.set(1);
+            gtk::glib::ControlFlow::Continue
+        }
+        1 => {
+            with_active(&browser, |tab| {
+                if let Some(view) = tab.view.as_ref() {
+                    let _ = view.evaluate_script(
+                            "document.getElementById('draft').value='B unsaved'; window.scrollTo(0,240);",
+                        );
+                }
+            });
+            let a_id = browser.borrow().tabs.first().map(|tab| tab.id).unwrap();
+            switch_tab(&browser, a_id);
+            phase.set(2);
+            gtk::glib::ControlFlow::Continue
+        }
+        2 => {
+            let result_a_for_callback = Arc::clone(&result_a);
+            with_active(&browser, |tab| {
+                if let Some(view) = tab.view.as_ref() {
+                    let _ = view.evaluate_script_with_callback(
+                            "JSON.stringify({draft:document.getElementById('draft').value,scroll:scrollY,counter:Number(document.getElementById('counter').textContent)})",
+                            move |result| {
+                                *result_a_for_callback.lock().unwrap() = Some(result);
+                            },
+                        );
+                }
+            });
+            phase.set(3);
+            gtk::glib::ControlFlow::Continue
+        }
+        3 => {
+            let Some(result) = result_a.lock().unwrap().take() else {
+                return gtk::glib::ControlFlow::Continue;
+            };
+            println!("ACCEPTANCE_A={result}");
+            let normalized =
+                serde_json::from_str::<String>(&result).unwrap_or_else(|_| result.clone());
+            if !(normalized.contains("A unsaved")
+                && normalized.contains("\"scroll\":420")
+                && normalized.contains("\"counter\":"))
+            {
+                eprintln!("live-state acceptance failed for page A");
+                std::process::exit(1);
+            }
+            switch_tab(&browser, page_b_id.get().expect("page B id"));
+            phase.set(4);
+            gtk::glib::ControlFlow::Continue
+        }
+        4 => {
+            let result_b_for_callback = Arc::clone(&result_b);
+            with_active(&browser, |tab| {
+                if let Some(view) = tab.view.as_ref() {
+                    let _ = view.evaluate_script_with_callback(
+                        "JSON.stringify({draft:document.getElementById('draft').value,scroll:scrollY,counter:Number(document.getElementById('counter').textContent)})",
+                        move |result| {
+                            *result_b_for_callback.lock().unwrap() = Some(result);
+                        },
+                    );
+                }
+            });
+            phase.set(5);
+            gtk::glib::ControlFlow::Continue
+        }
+        5 => {
+            let Some(result) = result_b.lock().unwrap().take() else {
+                return gtk::glib::ControlFlow::Continue;
+            };
+            println!("ACCEPTANCE_B={result}");
+            let normalized =
+                serde_json::from_str::<String>(&result).unwrap_or_else(|_| result.clone());
+            let ok = normalized.contains("B unsaved")
+                && normalized.contains("\"scroll\":240")
+                && normalized.contains("\"counter\":");
+            std::process::exit(if ok { 0 } else { 1 });
+        }
+        _ => gtk::glib::ControlFlow::Break,
     });
 }
 
