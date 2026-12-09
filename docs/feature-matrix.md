@@ -5,10 +5,10 @@ Pinned comparison: Helium 0.22.7.1 / Chromium 158.0.8127.107.
 | Area | Acceptance test | Lumen status | Provenance |
 |---|---|---|---|
 | Local navigation | Launch fixture and activate native chrome/page input | verified in release smoke test; GUI actions still need recorded manual run | `src/main.rs`, `fixtures/page-a.html` |
-| Tabs | Create, switch, close without losing last tab | partial: native independent views and model tests pass; recorded GUI acceptance pending | `src/main.rs`, `tests/session.rs` |
+| Tabs | Create, switch, close without losing last tab; preserve live page state | verified for controlled A/B fixture through running production UI; close/final-tab model coverage passes | `src/main.rs`, `tests/session.rs`, `LUMEN_ACCEPTANCE=live-state` |
 | Session restore | Save/restore URL, scroll, unsaved form state | partial: atomic URL/title metadata and active-first lazy startup restore; scroll/form restoration pending | `src/lib.rs`, `src/main.rs` |
 | Back/forward/reload | Navigate two controlled pages and exercise each control | partial: engine-backed actions wired; recorded GUI acceptance pending | `src/main.rs` |
 | Privacy defaults | Verify third-party storage/cookie and permission defaults | pending | — |
 | Content blocking | Verify known tracker fixture is blocked | unsupported in first slice | — |
-| Inactive tab reclamation | Compare ordinary background versus forced discarded tab | partial: explicit discard drops/restores WebViews; paired memory/latency workload pending | `src/main.rs`, `artifacts/benchmark-results.json` |
+| Inactive tab reclamation | Compare ordinary background versus forced discarded tab | partial: explicit discard saved 31.496 MiB median but added 306.895 ms return-to-input latency; auto cap is opt-in and not matched for ten completed pages | `src/main.rs`, `artifacts/benchmark-results.json` |
 | Security | Invalid TLS, cross-origin fixture, denied permission, sandbox status | pending; general browsing is disabled until engine review | ADR-0001 |

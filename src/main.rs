@@ -1,5 +1,5 @@
 use gtk::prelude::*;
-use lumen_browser::{save_session_atomic, SessionState, TabResidency, TabState};
+use lumen_browser::{choose_lru_victim, save_session_atomic, SessionState, TabResidency, TabState};
 use std::{
     cell::RefCell,
     path::PathBuf,
@@ -31,6 +31,8 @@ struct Browser {
     content: gtk::Fixed,
     address: gtk::Entry,
     status: gtk::Label,
+    auto_reclaim_limit: Option<usize>,
+    usage_counter: u64,
 }
 
 fn main() -> wry::Result<()> {
@@ -96,6 +98,10 @@ fn main() -> wry::Result<()> {
         content,
         address,
         status,
+        auto_reclaim_limit: std::env::var("LUMEN_AUTO_RECLAIM_LIMIT")
+            .ok()
+            .and_then(|value| value.parse().ok()),
+        usage_counter: 0,
     }));
     add_tab(&browser, active_url);
     for state in restored_background {
@@ -123,6 +129,14 @@ fn main() -> wry::Result<()> {
     if std::env::var("LUMEN_ACCEPTANCE").as_deref() == Ok("live-state") {
         start_live_state_acceptance(Rc::clone(&browser));
     }
+    if let Ok(mode) = std::env::var("LUMEN_BENCHMARK") {
+        start_ten_tab_benchmark(
+            Rc::clone(&browser),
+            mode == "ten-tabs-discard",
+            mode == "ten-tabs-return" || mode == "ten-tabs-return-live",
+            mode == "ten-tabs-return-live",
+        );
+    }
     event_loop.run(move |event, _, control_flow| {
         *control_flow =
             ControlFlow::WaitUntil(std::time::Instant::now() + Duration::from_millis(50));
@@ -133,6 +147,95 @@ fn main() -> wry::Result<()> {
         {
             *control_flow = ControlFlow::Exit;
         }
+    });
+}
+
+fn start_ten_tab_benchmark(
+    browser: Rc<RefCell<Browser>>,
+    discard: bool,
+    measure_return: bool,
+    return_live: bool,
+) {
+    gtk::glib::timeout_add_local_once(Duration::from_millis(1000), move || {
+        let fixtures = ["page-a.html", "page-b.html", "page-c.html"];
+        for index in 0..9 {
+            add_tab(&browser, fixture_url(fixtures[index % fixtures.len()]));
+        }
+        let app = Rc::clone(&browser);
+        gtk::glib::timeout_add_local_once(Duration::from_millis(5000), move || {
+            let (live_before, total) = {
+                let app = app.borrow();
+                (
+                    app.tabs.iter().filter(|tab| tab.view.is_some()).count(),
+                    app.tabs.len(),
+                )
+            };
+            eprintln!("BENCHMARK_READY total_tabs={total} live_views={live_before}");
+            if discard {
+                loop {
+                    let victim = {
+                        let app = app.borrow();
+                        app.tabs
+                            .iter()
+                            .find(|tab| tab.id != app.active_id.unwrap_or(0) && tab.view.is_some())
+                            .map(|tab| tab.id)
+                    };
+                    let Some(victim) = victim else { break };
+                    discard_tab(&app, victim, "Benchmark discard");
+                }
+                let live_after = app
+                    .borrow()
+                    .tabs
+                    .iter()
+                    .filter(|tab| tab.view.is_some())
+                    .count();
+                eprintln!("BENCHMARK_DISCARDED live_views={live_after}");
+            }
+            if measure_return {
+                let target = {
+                    let app = app.borrow();
+                    app.tabs
+                        .iter()
+                        .find(|tab| tab.id != app.active_id.unwrap_or(0))
+                        .map(|tab| tab.id)
+                        .expect("ten-tab return target")
+                };
+                if !return_live {
+                    discard_tab(&app, target, "Benchmark return discard");
+                }
+                let started = std::time::Instant::now();
+                switch_tab(&app, target);
+                let result = Arc::new(Mutex::new(None::<String>));
+                gtk::glib::timeout_add_local(Duration::from_millis(150), move || {
+                    if result.lock().unwrap().is_none() {
+                        let result_for_callback = Arc::clone(&result);
+                        with_active(&app, |tab| {
+                            if let Some(view) = tab.view.as_ref() {
+                                let _ = view.evaluate_script_with_callback(
+                                    "(() => { const e=document.getElementById('draft'); if (!e || document.readyState !== 'complete') return JSON.stringify({ready:false}); e.value='probe'; e.dispatchEvent(new Event('input',{bubbles:true})); return JSON.stringify({ready:true,accepted:e.value==='probe'}); })()",
+                                    move |value| {
+                                        *result_for_callback.lock().unwrap() = Some(value);
+                                    },
+                                );
+                            }
+                        });
+                        return gtk::glib::ControlFlow::Continue;
+                    }
+                    let value = result.lock().unwrap().take().unwrap();
+                    let normalized = serde_json::from_str::<String>(&value).unwrap_or(value);
+                    if normalized.contains("\"accepted\":true") {
+                        eprintln!(
+                            "BENCHMARK_RETURN latency_ms={:.3} discarded={}",
+                            started.elapsed().as_secs_f64() * 1000.0,
+                            !return_live
+                        );
+                        gtk::glib::ControlFlow::Break
+                    } else {
+                        gtk::glib::ControlFlow::Continue
+                    }
+                });
+            }
+        });
     });
 }
 
@@ -405,7 +508,40 @@ fn switch_tab(browser: &Rc<RefCell<Browser>>, id: u64) {
     }
     app.address.set_text(&active_url);
     app.status.set_text(&format!("Active tab {}", id));
+    app.usage_counter = app.usage_counter.saturating_add(1);
+    let usage = app.usage_counter;
+    if let Some(tab) = app.tabs.iter_mut().find(|tab| tab.id == id) {
+        tab.state.last_used = usage;
+    }
+    if let Some(tab) = app.session.tabs.iter_mut().find(|tab| tab.id == id) {
+        tab.last_used = usage;
+    }
     persist_session(&app);
+    drop(app);
+    maybe_auto_reclaim(browser);
+}
+
+fn maybe_auto_reclaim(browser: &Rc<RefCell<Browser>>) {
+    let victim = {
+        let app = browser.borrow();
+        let Some(limit) = app.auto_reclaim_limit else {
+            return;
+        };
+        let Some(active_id) = app.active_id else {
+            return;
+        };
+        choose_lru_victim(&app.session.tabs, active_id, limit).filter(|id| {
+            app.tabs.iter().any(|tab| {
+                tab.id == *id
+                    && tab.view.is_some()
+                    && allowed_navigation(&tab.state.url)
+                    && tab.state.form_state.is_empty()
+            })
+        })
+    };
+    if let Some(id) = victim {
+        discard_tab(browser, id, "Automatically reclaimed inactive tab");
+    }
 }
 
 fn build_view(browser: &Rc<RefCell<Browser>>, id: u64, url: &str, content: &gtk::Fixed) -> WebView {
@@ -459,7 +595,7 @@ fn build_view(browser: &Rc<RefCell<Browser>>, id: u64, url: &str, content: &gtk:
 }
 
 fn discard_oldest_background(browser: &Rc<RefCell<Browser>>) {
-    let mut app = browser.borrow_mut();
+    let app = browser.borrow();
     let id = app
         .tabs
         .iter()
@@ -469,6 +605,12 @@ fn discard_oldest_background(browser: &Rc<RefCell<Browser>>) {
         app.status.set_text("No eligible live background tab");
         return;
     };
+    drop(app);
+    discard_tab(browser, id, &format!("Discarded inactive tab {}", id));
+}
+
+fn discard_tab(browser: &Rc<RefCell<Browser>>, id: u64, message: &str) {
+    let mut app = browser.borrow_mut();
     if let Some(tab) = app.tabs.iter_mut().find(|tab| tab.id == id) {
         tab.view.take();
         tab.state.residency = TabResidency::Discarded;
@@ -477,8 +619,7 @@ fn discard_oldest_background(browser: &Rc<RefCell<Browser>>) {
         tab.residency = TabResidency::Discarded;
     }
     persist_session(&app);
-    app.status
-        .set_text(&format!("Discarded inactive tab {}", id));
+    app.status.set_text(message);
 }
 fn close_tab(browser: &Rc<RefCell<Browser>>, id: u64) {
     let mut app = browser.borrow_mut();

@@ -2,3 +2,4 @@
 /artifacts/*.raw
 /artifacts/*.zip
 *.profraw
+/lumen-browser-session.json

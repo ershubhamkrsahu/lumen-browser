@@ -17,7 +17,17 @@ The managed host has Rust installed. Its WebKitGTK runtime was unpacked into a u
 
 ## Benchmark
 
-`bench/pss.sh` measures browser-run PSS from `/proc/$pid/smaps_rollup`; it records missing/inaccessible samples rather than treating them as zero. The harness is a scaffold until the Rust binary and fixture runner are available.
+`bench/pss.sh` measures browser-run PSS from `/proc/$pid/smaps_rollup`; it records missing/inaccessible samples rather than treating them as zero. After a release build, repeat the ten-tab control/treatment pair with:
+
+```sh
+: > /tmp/lumen-ten-tabs.jsonl
+for pair in 1 2 3 4 5; do
+  ./bench/ten-tab-experiment.sh control /tmp/lumen-ten-tabs.jsonl
+  ./bench/ten-tab-experiment.sh discard /tmp/lumen-ten-tabs.jsonl
+done
+```
+
+The separate return-latency harness is `bench/return-latency.sh live|discarded OUTPUT.jsonl`. The automatic cap is opt-in with `LUMEN_AUTO_RECLAIM_LIMIT=2`; it remains off by default.
 
 ## Security boundary
 

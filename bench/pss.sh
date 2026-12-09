@@ -4,13 +4,11 @@ root_pid=${1:?usage: pss.sh ROOT_PID}
 
 descendants() {
   local parent=$1 child
-  for child in /proc/[0-9]*; do
-    [[ -r "$child/status" ]] || continue
-    if awk -v p="$parent" '$1 == "PPid:" && $2 == p { found=1 } END { exit !found }' "$child/status"; then
-      echo "${child##*/}"
-      descendants "${child##*/}"
-    fi
-  done
+  while read -r child; do
+    [[ -n "$child" ]] || continue
+    echo "$child"
+    descendants "$child"
+  done < <(pgrep -P "$parent" 2>/dev/null || true)
 }
 
 pids=("$root_pid")
