@@ -181,6 +181,7 @@ fn add_tab(browser: &Rc<RefCell<Browser>>, url: String) {
     tab_bar.pack_start(&tab_button_box, false, false, 0);
     tab_bar.show_all();
     let state = TabState {
+        id,
         title: format!("Tab {}", id),
         url: url.clone(),
         scroll_y: 0,

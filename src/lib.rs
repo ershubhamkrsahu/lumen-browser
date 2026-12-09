@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TabState {
+    pub id: u64,
     pub title: String,
     pub url: String,
     pub scroll_y: u32,
@@ -12,13 +13,44 @@ pub struct TabState {
 pub struct SessionState {
     pub active: usize,
     pub tabs: Vec<TabState>,
+    #[serde(default)]
+    pub next_id: u64,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum TabResidency {
+    RestoredUnloaded,
+    Live,
+    Discarded,
+}
+
+impl Default for TabResidency {
+    fn default() -> Self {
+        Self::Live
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiscardEligibility {
+    pub active: bool,
+    pub unsaved_input: bool,
+    pub active_work: bool,
+    pub private_session: bool,
+}
+
+impl DiscardEligibility {
+    pub fn allowed(self) -> bool {
+        !self.active && !self.unsaved_input && !self.active_work && !self.private_session
+    }
 }
 
 impl SessionState {
     pub fn new(url: impl Into<String>) -> Self {
         Self {
             active: 0,
+            next_id: 2,
             tabs: vec![TabState {
+                id: 1,
                 title: "New tab".into(),
                 url: url.into(),
                 scroll_y: 0,
@@ -28,7 +60,10 @@ impl SessionState {
     }
 
     pub fn add_tab(&mut self, url: impl Into<String>) -> usize {
+        let id = if self.next_id == 0 { 1 } else { self.next_id };
+        self.next_id = id.saturating_add(1);
         self.tabs.push(TabState {
+            id,
             title: "New tab".into(),
             url: url.into(),
             scroll_y: 0,
@@ -36,6 +71,18 @@ impl SessionState {
         });
         self.active = self.tabs.len() - 1;
         self.active
+    }
+
+    pub fn normalize_ids(&mut self) {
+        let mut next = self.next_id.max(1);
+        for (index, tab) in self.tabs.iter_mut().enumerate() {
+            if tab.id == 0 {
+                tab.id = index as u64 + 1;
+            }
+            next = next.max(tab.id.saturating_add(1));
+        }
+        self.next_id = next;
+        self.active = self.active.min(self.tabs.len().saturating_sub(1));
     }
 
     pub fn close_tab(&mut self, index: usize) {
@@ -51,5 +98,14 @@ pub fn encode_session(session: &SessionState) -> Result<String, serde_json::Erro
     serde_json::to_string_pretty(session)
 }
 pub fn decode_session(input: &str) -> Result<SessionState, serde_json::Error> {
-    serde_json::from_str(input)
+    let mut session: SessionState = serde_json::from_str(input)?;
+    session.normalize_ids();
+    Ok(session)
+}
+
+pub fn save_session_atomic(path: &std::path::Path, session: &SessionState) -> std::io::Result<()> {
+    let body = encode_session(session).map_err(std::io::Error::other)?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, body)?;
+    std::fs::rename(tmp, path)
 }
