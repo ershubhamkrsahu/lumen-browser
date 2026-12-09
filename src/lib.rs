@@ -263,6 +263,25 @@ pub fn save_data_atomic(path: &std::path::Path, data: &PersistentData) -> std::i
     std::fs::rename(tmp, path)
 }
 
+#[cfg(test)]
+mod preference_tests {
+    use super::*;
+
+    #[test]
+    fn new_profiles_use_system_theme() {
+        assert_eq!(Preferences::default().theme, "system");
+    }
+
+    #[test]
+    fn older_profiles_keep_defaults_for_new_appearance_fields() {
+        let old = r#"{"session":{"active":0,"tabs":[],"next_id":1},"bookmarks":[],"history":[],"search_provider":"https://duckduckgo.com/?q={query}","preferences":{"default_zoom":1.0,"site_zoom":{}}}"#;
+        let data = decode_data(old).expect("legacy profile should migrate");
+        assert_eq!(data.preferences.theme, "system");
+        assert_eq!(data.preferences.layout, "vertical");
+        assert_eq!(data.preferences.density, "comfortable");
+    }
+}
+
 pub fn normalize_address(input: &str, search_provider: &str) -> Result<String, String> {
     let input = input.trim();
     if input.is_empty() {
