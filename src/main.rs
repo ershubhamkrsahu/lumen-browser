@@ -351,7 +351,12 @@ fn navigate_from_address(browser: &Rc<RefCell<Browser>>) {
 }
 fn allowed_navigation(url: &str) -> bool {
     if url.starts_with("file://") {
-        return url.contains("/lumen-browser/fixtures/");
+        let candidate = PathBuf::from(url.trim_start_matches("file://"));
+        let fixture_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+        return std::fs::canonicalize(candidate)
+            .ok()
+            .zip(std::fs::canonicalize(fixture_root).ok())
+            .is_some_and(|(candidate, root)| candidate.starts_with(root));
     }
     (url.starts_with("https://") || url.starts_with("http://"))
         && std::env::var_os("LUMEN_ENABLE_NETWORK").is_some()

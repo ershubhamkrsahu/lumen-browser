@@ -4,10 +4,10 @@ Pinned comparison: Helium 0.22.7.1 / Chromium 158.0.8127.107.
 
 | Area | Acceptance test | Lumen status | Provenance |
 |---|---|---|---|
-| Local navigation | Launch fixture and activate pointer/keyboard controls | partial: release binary builds; runtime blocked by helper path in user sysroot | `README.md`, launch log |
-| Tabs | Create, switch, close without losing last tab | partial: session model tests pass; UI wiring is incomplete | `tests/session.rs` |
-| Session restore | Save/restore URL, scroll, unsaved form state | partial: serialization test passes; startup restore pending | `tests/session.rs` |
-| Back/forward/reload | Navigate two controlled pages and exercise each control | pending | — |
+| Local navigation | Launch fixture and activate native chrome/page input | verified in release smoke test; GUI actions still need recorded manual run | `src/main.rs`, `fixtures/page-a.html` |
+| Tabs | Create, switch, close without losing last tab | partial: native independent views and model tests pass; recorded GUI acceptance pending | `src/main.rs`, `tests/session.rs` |
+| Session restore | Save/restore URL, scroll, unsaved form state | partial: atomic URL/title metadata is saved; startup rehydration pending | `src/lib.rs`, `src/main.rs` |
+| Back/forward/reload | Navigate two controlled pages and exercise each control | partial: engine-backed actions wired; recorded GUI acceptance pending | `src/main.rs` |
 | Privacy defaults | Verify third-party storage/cookie and permission defaults | pending | — |
 | Content blocking | Verify known tracker fixture is blocked | unsupported in first slice | — |
 | Inactive tab reclamation | Compare ordinary background versus forced discarded tab | pending; Helium runtime probe blocked by sandboxed headless launch | — |
