@@ -26,6 +26,8 @@ fn address_bar_distinguishes_urls_domains_searches_and_unsupported_schemes() {
 #[test]
 fn profile_data_round_trip_preserves_bookmarks_and_history() {
     let mut data = PersistentData::from_session(SessionState::new("https://example.com"));
+    data.preferences.default_zoom = 1.25;
+    data.preferences.site_zoom.insert("example.com".into(), 1.5);
     data.bookmarks.push(Bookmark {
         title: "Example".into(),
         url: "https://example.com".into(),
