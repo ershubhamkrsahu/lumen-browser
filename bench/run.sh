@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
-echo 'Lumen benchmark harness: PSS sampler is ready; workload driver is pending.'
-echo 'Required command shape: ./bench/pss.sh <browser-parent-pid>'
-echo 'Samples must include renderer, GPU, network, and helper descendants and record missing samples.'
+echo 'Lumen benchmark harness: run this sampler against the isolated browser root PID.'
+echo 'Command: ./bench/pss.sh <browser-root-pid>'
+echo 'Output is JSON with aggregate PSS MiB, swap MiB, process count, and missing samples.'
