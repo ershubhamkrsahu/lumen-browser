@@ -96,6 +96,7 @@ fn main() -> wry::Result<()> {
         add_metadata_tab(&browser, state);
     }
     wire_chrome(&browser, back, forward, reload, go, new_tab, discard);
+    root.show_all();
     event_loop.run(move |event, _, control_flow| {
         *control_flow =
             ControlFlow::WaitUntil(std::time::Instant::now() + Duration::from_millis(50));
