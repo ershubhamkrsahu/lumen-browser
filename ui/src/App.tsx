@@ -56,6 +56,7 @@ function SidebarChrome({ state, bridge }: { state: BrowserState; bridge: Browser
 function PreferenceRow({ label, children }: { label: string; children: ReactNode }) { return <div className="native-preference"><span>{label}</span>{children}</div>; }
 
 function SettingsChrome({ state, bridge }: { state: BrowserState; bridge: BrowserBridge }) {
+  useEffect(() => { const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); bridge.dispatch({ type: 'closeSettings' }); } }; window.addEventListener('keydown', onKey); return () => window.removeEventListener('keydown', onKey); }, [bridge]);
   const set = (key: string, value: string | boolean) => bridge.dispatch({ type: 'setPreference', key, value });
   return <div className={`settings-page theme-${state.theme}`} style={{ '--accent': state.accent } as CSSProperties}>
     <div className="settings-content"><div className="settings-page-heading"><button className="icon-button" aria-label="Close Settings" onClick={() => bridge.dispatch({ type: 'closeSettings' })}><ArrowLeft size={16} /></button><div><span className="eyebrow">Lumen</span><h1>Settings</h1><p>Browser chrome preferences. Websites keep their own colors.</p></div></div>
