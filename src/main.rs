@@ -776,7 +776,7 @@ fn start_live_state_acceptance(browser: Rc<RefCell<Browser>>) {
             with_active(&browser, |tab| {
                 if let Some(view) = tab.view.as_ref() {
                     let _ = view.evaluate_script(
-                            "document.getElementById('draft').value='A unsaved'; window.scrollTo(0,420);",
+                            "document.getElementById('draft').value='A unsaved'; window.scrollTo(0,420); window.__lumenExpectedScroll=scrollY;",
                         );
                 }
             });
@@ -790,7 +790,7 @@ fn start_live_state_acceptance(browser: Rc<RefCell<Browser>>) {
             with_active(&browser, |tab| {
                 if let Some(view) = tab.view.as_ref() {
                     let _ = view.evaluate_script(
-                            "document.getElementById('draft').value='B unsaved'; window.scrollTo(0,240);",
+                            "document.getElementById('draft').value='B unsaved'; window.scrollTo(0,240); window.__lumenExpectedScroll=scrollY;",
                         );
                 }
             });
@@ -804,7 +804,7 @@ fn start_live_state_acceptance(browser: Rc<RefCell<Browser>>) {
             with_active(&browser, |tab| {
                 if let Some(view) = tab.view.as_ref() {
                     let _ = view.evaluate_script_with_callback(
-                            "JSON.stringify({draft:document.getElementById('draft').value,scroll:scrollY,counter:Number(document.getElementById('counter').textContent)})",
+                            "JSON.stringify({draft:document.getElementById('draft').value,scroll:scrollY,expectedScroll:window.__lumenExpectedScroll,counter:Number(document.getElementById('counter').textContent)})",
                             move |result| {
                                 *result_a_for_callback.lock().unwrap() = Some(result);
                             },
@@ -821,10 +821,25 @@ fn start_live_state_acceptance(browser: Rc<RefCell<Browser>>) {
             println!("ACCEPTANCE_A={result}");
             let normalized =
                 serde_json::from_str::<String>(&result).unwrap_or_else(|_| result.clone());
-            if !(normalized.contains("A unsaved")
-                && normalized.contains("\"scroll\":420")
-                && normalized.contains("\"counter\":"))
-            {
+            let parsed = serde_json::from_str::<serde_json::Value>(&normalized).ok();
+            let ok = parsed.as_ref().is_some_and(|value| {
+                value.get("draft").and_then(serde_json::Value::as_str) == Some("A unsaved")
+                    && value
+                        .get("counter")
+                        .and_then(serde_json::Value::as_u64)
+                        .is_some()
+                    && value
+                        .get("scroll")
+                        .and_then(serde_json::Value::as_i64)
+                        .is_some_and(|scroll| {
+                            scroll > 0
+                                && value
+                                    .get("expectedScroll")
+                                    .and_then(serde_json::Value::as_i64)
+                                    == Some(scroll)
+                        })
+            });
+            if !ok {
                 eprintln!("live-state acceptance failed for page A");
                 std::process::exit(1);
             }
@@ -837,7 +852,7 @@ fn start_live_state_acceptance(browser: Rc<RefCell<Browser>>) {
             with_active(&browser, |tab| {
                 if let Some(view) = tab.view.as_ref() {
                     let _ = view.evaluate_script_with_callback(
-                        "JSON.stringify({draft:document.getElementById('draft').value,scroll:scrollY,counter:Number(document.getElementById('counter').textContent)})",
+                        "JSON.stringify({draft:document.getElementById('draft').value,scroll:scrollY,expectedScroll:window.__lumenExpectedScroll,counter:Number(document.getElementById('counter').textContent)})",
                         move |result| {
                             *result_b_for_callback.lock().unwrap() = Some(result);
                         },
@@ -854,9 +869,24 @@ fn start_live_state_acceptance(browser: Rc<RefCell<Browser>>) {
             println!("ACCEPTANCE_B={result}");
             let normalized =
                 serde_json::from_str::<String>(&result).unwrap_or_else(|_| result.clone());
-            let ok = normalized.contains("B unsaved")
-                && normalized.contains("\"scroll\":240")
-                && normalized.contains("\"counter\":");
+            let parsed = serde_json::from_str::<serde_json::Value>(&normalized).ok();
+            let ok = parsed.as_ref().is_some_and(|value| {
+                value.get("draft").and_then(serde_json::Value::as_str) == Some("B unsaved")
+                    && value
+                        .get("counter")
+                        .and_then(serde_json::Value::as_u64)
+                        .is_some()
+                    && value
+                        .get("scroll")
+                        .and_then(serde_json::Value::as_i64)
+                        .is_some_and(|scroll| {
+                            scroll > 0
+                                && value
+                                    .get("expectedScroll")
+                                    .and_then(serde_json::Value::as_i64)
+                                    == Some(scroll)
+                        })
+            });
             std::process::exit(if ok { 0 } else { 1 });
         }
         _ => gtk::glib::ControlFlow::Break,

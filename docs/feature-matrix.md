@@ -5,7 +5,7 @@ Pinned comparison: Helium 0.22.7.1 / Chromium 158.0.8127.107.
 | Area | Acceptance test | Lumen status | Provenance |
 |---|---|---|---|
 | Local navigation | Launch fixture and activate native chrome/page input | verified in release smoke test; GUI actions still need recorded manual run | `src/main.rs`, `fixtures/page-a.html` |
-| Tabs | Create, switch, close without losing last tab; preserve live page state | verified for controlled A/B fixture through running production UI; close/final-tab model coverage passes | `src/main.rs`, `tests/session.rs`, `LUMEN_ACCEPTANCE=live-state` |
+| Tabs | Create, switch, close without losing last tab; preserve live page state | verified in installed release for controlled A/B fixture: drafts/counters persist, and scroll is checked against each viewport's actual reached position; close/final-tab model coverage passes | `src/main.rs`, `tests/session.rs`, `LUMEN_ACCEPTANCE=live-state` |
 | Session restore | Save/restore URL, scroll, unsaved form state | partial: atomic URL/title metadata and active-first lazy startup restore; scroll/form restoration pending | `src/lib.rs`, `src/main.rs` |
 | Back/forward/reload | Navigate two controlled pages and exercise each control | partial: engine-backed actions wired; recorded GUI acceptance pending | `src/main.rs` |
 | Privacy defaults | Verify third-party storage/cookie and permission defaults | pending | — |
