@@ -125,6 +125,19 @@ fn assigning_a_group_unpins_tab_and_clearing_removes_group() {
 }
 
 #[test]
+fn short_known_length_downloads_are_failures_but_unknown_lengths_are_not() {
+    assert_eq!(
+        lumen_browser::incomplete_download_error(23, Some(4_194_304)).as_deref(),
+        Some("Incomplete download: received 23 of 4194304 bytes")
+    );
+    assert_eq!(
+        lumen_browser::incomplete_download_error(4_194_304, Some(4_194_304)),
+        None
+    );
+    assert_eq!(lumen_browser::incomplete_download_error(23, None), None);
+}
+
+#[test]
 fn stable_ids_survive_close_and_new_tab() {
     let mut session = SessionState::new("lumen://one");
     let second = session.add_tab("lumen://two");

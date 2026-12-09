@@ -2,9 +2,9 @@ use gtk::atk::prelude::*;
 use gtk::prelude::*;
 mod bridge;
 use lumen_browser::{
-    assign_tab_group, choose_lru_victim, normalize_address, save_data_atomic, Bookmark,
-    ClosedTabEntry, HistoryEntry, PersistentData, Preferences, SessionState, TabResidency,
-    TabState,
+    assign_tab_group, choose_lru_victim, incomplete_download_error, normalize_address,
+    save_data_atomic, Bookmark, ClosedTabEntry, HistoryEntry, PersistentData, Preferences,
+    SessionState, TabResidency, TabState,
 };
 use std::{
     borrow::Cow,
@@ -3103,18 +3103,37 @@ fn track_download(browser: &Rc<RefCell<Browser>>, download: &webkit2gtk::Downloa
         refresh_downloads_window(&app);
     });
     let app = Rc::clone(browser);
-    download.connect_finished(move |_| {
-        if let Some(record) = app
-            .borrow_mut()
-            .downloads
-            .iter_mut()
-            .find(|item| item.id == id)
-        {
-            if record.status != "downloading" {
-                return;
-            }
-            record.status = "complete".into();
-            record.error = None;
+    download.connect_finished(move |download| {
+        let received = download.received_data_length();
+        let total = download
+            .response()
+            .map(|response| response.content_length())
+            .filter(|total| *total > 0);
+        let completion_error = incomplete_download_error(received, total);
+        let partial_file = {
+            let mut app = app.borrow_mut();
+            app.downloads
+                .iter_mut()
+                .find(|item| item.id == id)
+                .and_then(|record| {
+                    if record.status != "downloading" {
+                        return None;
+                    }
+                    record.received = received;
+                    record.total = total;
+                    if let Some(error) = completion_error {
+                        record.status = "failed".into();
+                        record.error = Some(error);
+                        record.destination.clone()
+                    } else {
+                        record.status = "complete".into();
+                        record.error = None;
+                        None
+                    }
+                })
+        };
+        if let Some(path) = partial_file {
+            let _ = std::fs::remove_file(path);
         }
         app.borrow_mut().download_handles.remove(&id);
         notify_shell(&app);
