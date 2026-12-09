@@ -31,6 +31,7 @@ export interface BrowserState {
   accent: string;
   sidebarSide: 'left' | 'right';
   density: 'compact' | 'comfortable';
+  settingsOpen: boolean;
   downloads: Download[];
   engine: { trackerCount: number | null; sandbox: boolean; memoryMiB: number | null };
 }
@@ -45,6 +46,8 @@ export type BrowserCommand =
   | { type: 'forward'; id: string }
   | { type: 'stop'; id: string }
   | { type: 'toggleDevTools' }
+  | { type: 'openSettings' }
+  | { type: 'closeSettings' }
   | { type: 'setPreference'; key: string; value: string | number | boolean };
 
 export interface BrowserBridge {

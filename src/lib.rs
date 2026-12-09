@@ -28,7 +28,7 @@ fn default_zoom() -> f64 {
 }
 
 fn default_theme() -> String {
-    "dark".into()
+    "system".into()
 }
 fn default_accent() -> String {
     "#6366F1".into()

@@ -11,7 +11,7 @@ const seed: BrowserState = {
   ],
   workspaces: [{ id: 'research', name: 'Research', color: '#6366F1' }, { id: 'work', name: 'Work', color: '#22C55E' }],
   activeWorkspaceId: 'research', canBack: true, canForward: false, isLoading: false, isPrivate: false,
-  sidebarCollapsed: false, layout: 'vertical', theme: 'dark', accent: '#6366F1', sidebarSide: 'left', density: 'comfortable',
+  sidebarCollapsed: false, layout: 'vertical', theme: 'dark', accent: '#6366F1', sidebarSide: 'left', density: 'comfortable', settingsOpen: false,
   downloads: [{ id: '1', name: 'rust-book.pdf', progress: 0.72, bytes: '2.1 / 2.9 MB' }],
   engine: { trackerCount: 12, sandbox: true, memoryMiB: 261 },
 };
@@ -41,6 +41,8 @@ export class MockBridge implements BrowserBridge {
       case 'stop': this.state.isLoading = false; break;
       case 'setPreference': if (command.key === 'layout') this.state.layout = command.value as BrowserState['layout']; if (command.key === 'theme') this.state.theme = command.value as BrowserState['theme']; break;
       case 'toggleDevTools': break;
+      case 'openSettings': this.state.settingsOpen = true; break;
+      case 'closeSettings': this.state.settingsOpen = false; break;
     }
     this.emit();
   }

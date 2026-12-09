@@ -24,6 +24,7 @@ if [[ ! -f "$root/ui/dist/index.html" ]]; then
   exit 1
 fi
 mkdir -p "$ui_dir"
+find "$ui_dir" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
 cp -a "$root/ui/dist/." "$ui_dir/"
 sed "s|@BINARY@|$binary|g" "$root/resources/lumen-browser.desktop.in" \
   >"${desktop_dir}/lumen-browser.desktop"

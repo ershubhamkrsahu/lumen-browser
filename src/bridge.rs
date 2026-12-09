@@ -31,6 +31,8 @@ pub enum BrowserCommand {
         id: u64,
     },
     ToggleDevTools,
+    OpenSettings,
+    CloseSettings,
     SetPreference {
         key: String,
         value: serde_json::Value,

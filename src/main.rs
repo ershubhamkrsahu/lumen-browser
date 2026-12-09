@@ -57,6 +57,7 @@ struct Browser {
     preferences: Preferences,
     settings_window: Option<gtk::Window>,
     shell_views: Option<Rc<RefCell<Vec<WebView>>>>,
+    settings_open: bool,
 }
 
 struct ReactChrome {
@@ -202,6 +203,7 @@ fn main() -> wry::Result<()> {
         preferences: data.preferences,
         settings_window: None,
         shell_views: None,
+        settings_open: false,
     }));
     add_tab(&browser, active_url);
     for state in restored_background {
@@ -1587,6 +1589,9 @@ fn add_metadata_tab(browser: &Rc<RefCell<Browser>>, mut state: TabState) {
 }
 
 fn switch_tab(browser: &Rc<RefCell<Browser>>, id: u64) {
+    if browser.borrow().settings_open {
+        close_react_settings(browser);
+    }
     let needs_materialization = browser
         .borrow()
         .tabs
@@ -1709,10 +1714,14 @@ fn install_react_chrome(
 ) -> wry::Result<ReactChrome> {
     root.remove(native_chrome);
     root.remove(content);
+    root.set_vexpand(true);
+    content.set_vexpand(true);
     let toolbar_host = gtk::Box::new(gtk::Orientation::Vertical, 0);
     toolbar_host.set_size_request(-1, 56);
+    toolbar_host.set_hexpand(true);
     let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     let sidebar_host = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    sidebar_host.set_vexpand(true);
     sidebar_host.set_size_request(
         if browser.borrow().preferences.sidebar_collapsed {
             52
@@ -1723,9 +1732,9 @@ fn install_react_chrome(
     );
     if browser.borrow().preferences.sidebar_side == "right" {
         body.pack_start(content, true, true, 0);
-        body.pack_start(&sidebar_host, false, false, 0);
+        body.pack_start(&sidebar_host, false, true, 0);
     } else {
-        body.pack_start(&sidebar_host, false, false, 0);
+        body.pack_start(&sidebar_host, false, true, 0);
         body.pack_start(content, true, true, 0);
     }
     root.pack_start(&toolbar_host, false, false, 0);
@@ -1733,8 +1742,11 @@ fn install_react_chrome(
     let shell_views = Rc::new(RefCell::new(Vec::<WebView>::new()));
     let toolbar = build_shell_view(browser, &toolbar_host, "toolbar", Rc::clone(&shell_views));
     let sidebar = build_shell_view(browser, &sidebar_host, "sidebar", Rc::clone(&shell_views));
+    let settings = build_shell_view(browser, content, "settings", Rc::clone(&shell_views));
+    settings.webview().hide();
     shell_views.borrow_mut().push(toolbar);
     shell_views.borrow_mut().push(sidebar);
+    shell_views.borrow_mut().push(settings);
     browser.borrow_mut().shell_views = Some(Rc::clone(&shell_views));
     broadcast_shell_state(browser, &shell_views);
     Ok(ReactChrome { views: shell_views })
@@ -1845,6 +1857,8 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
             }
         }),
         bridge::BrowserCommand::ToggleDevTools => {}
+        bridge::BrowserCommand::OpenSettings => show_react_settings(browser),
+        bridge::BrowserCommand::CloseSettings => close_react_settings(browser),
         bridge::BrowserCommand::SetPreference { key, value } => {
             let changed = {
                 let mut app = browser.borrow_mut();
@@ -1913,9 +1927,46 @@ fn shell_state(browser: &Browser) -> serde_json::Value {
         "accent":browser.preferences.accent,
         "sidebarSide":browser.preferences.sidebar_side,
         "density":browser.preferences.density,
+        "settingsOpen": browser.settings_open,
         "downloads":[],
         "engine":{"trackerCount":null,"sandbox":true,"memoryMiB":null}
     })
+}
+
+fn show_react_settings(browser: &Rc<RefCell<Browser>>) {
+    let views = browser.borrow().shell_views.clone();
+    let Some(views) = views else { return };
+    let mut app = browser.borrow_mut();
+    for tab in &app.tabs {
+        if let Some(view) = tab.view.as_ref() {
+            view.webview().hide();
+        }
+    }
+    if let Some(settings) = views.borrow().get(2) {
+        settings.webview().show();
+    }
+    app.settings_open = true;
+}
+
+fn close_react_settings(browser: &Rc<RefCell<Browser>>) {
+    let (views, active) = {
+        let app = browser.borrow();
+        (app.shell_views.clone(), app.active_id)
+    };
+    if let Some(views) = views {
+        if let Some(settings) = views.borrow().get(2) {
+            settings.webview().hide();
+        }
+    }
+    if let Some(id) = active {
+        let mut app = browser.borrow_mut();
+        app.settings_open = false;
+        if let Some(tab) = app.tabs.iter().find(|tab| tab.id == id) {
+            if let Some(view) = tab.view.as_ref() {
+                view.webview().show();
+            }
+        }
+    }
 }
 
 fn broadcast_shell_state(browser: &Rc<RefCell<Browser>>, views: &Rc<RefCell<Vec<WebView>>>) {
@@ -1996,6 +2047,7 @@ fn build_view(browser: &Rc<RefCell<Browser>>, id: u64, url: &str, content: &gtk:
                             if let Some(view) = tab.view.as_ref() { let _ = view.evaluate_script("window.stop();"); }
                         }),
                         bridge::BrowserCommand::ToggleDevTools => {}
+                        bridge::BrowserCommand::OpenSettings | bridge::BrowserCommand::CloseSettings => {}
                         bridge::BrowserCommand::SetPreference { key: _, value: _ } => {}
                     }
                 } else {
