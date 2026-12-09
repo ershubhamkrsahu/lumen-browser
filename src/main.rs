@@ -162,6 +162,7 @@ fn main() -> wry::Result<()> {
             mode == "ten-tabs-discard",
             mode == "ten-tabs-return" || mode == "ten-tabs-return-live",
             mode == "ten-tabs-return-live",
+            if mode == "one-tab" { 1 } else { 10 },
         );
     }
     event_loop.run(move |event, _, control_flow| {
@@ -221,9 +222,10 @@ fn start_ten_tab_benchmark(
     discard: bool,
     measure_return: bool,
     return_live: bool,
+    workload_count: usize,
 ) {
     gtk::glib::timeout_add_local_once(Duration::from_millis(1000), move || {
-        let fixtures = (1..=10)
+        let fixtures = (1..=workload_count)
             .map(|index| format!("workload-{index:02}.html"))
             .collect::<Vec<_>>();
         let first_url = fixture_url(&fixtures[0]);
@@ -237,7 +239,7 @@ fn start_ten_tab_benchmark(
         }
         let app = Rc::clone(&browser);
         gtk::glib::timeout_add_local_once(Duration::from_millis(5000), move || {
-            verify_benchmark_workload(app, discard, measure_return, return_live);
+            verify_benchmark_workload(app, discard, measure_return, return_live, workload_count);
         });
     });
 }
@@ -247,9 +249,10 @@ fn verify_benchmark_workload(
     discard: bool,
     measure_return: bool,
     return_live: bool,
+    workload_count: usize,
 ) {
-    let results = Arc::new(Mutex::new(Vec::<bool>::new()));
-    let expected = (1..=10)
+    let results = Arc::new(Mutex::new(Vec::<String>::new()));
+    let expected = (1..=workload_count)
         .map(|index| format!("workload-{index:02}"))
         .collect::<Vec<_>>();
     {
@@ -258,14 +261,11 @@ fn verify_benchmark_workload(
             if let Some(view) = tab.view.as_ref() {
                 let results_for_callback = Arc::clone(&results);
                 let script = format!(
-                    "JSON.stringify({{id:window.lumenFixtureId,complete:window.lumenWorkloadComplete===true,expected:'{expected_id}'}})"
+                    "JSON.stringify({{id:window.lumenFixtureId,complete:window.lumenWorkloadComplete===true,expected:'{expected_id}',width:innerWidth,height:innerHeight,dpr:devicePixelRatio}})"
                 );
                 let _ = view.evaluate_script_with_callback(&script, move |value| {
                     let normalized = serde_json::from_str::<String>(&value).unwrap_or(value);
-                    results_for_callback
-                        .lock()
-                        .unwrap()
-                        .push(normalized.contains("\"complete\":true"));
+                    results_for_callback.lock().unwrap().push(normalized);
                 });
             }
         }
@@ -277,12 +277,23 @@ fn verify_benchmark_workload(
             let next = attempts.get().saturating_add(1);
             attempts.set(next);
             if next > 20 {
-                eprintln!("BENCHMARK_INCOMPLETE completed={}/10", done.len());
+                eprintln!(
+                    "BENCHMARK_INCOMPLETE completed={}/{}",
+                    done.len(),
+                    workload_count
+                );
                 std::process::exit(2);
             }
             return gtk::glib::ControlFlow::Continue;
         }
-        if done.iter().all(|completed| *completed) {
+        let all_complete = expected.iter().all(|expected_id| {
+            done.iter().any(|value| {
+                value.contains("\"complete\":true")
+                    && value.contains(&format!("\"expected\":\"{expected_id}\""))
+            })
+        });
+        if all_complete {
+            eprintln!("BENCHMARK_VIEWPORT sample={}", done[0]);
             finish_ten_tab_benchmark(Rc::clone(&browser), discard, measure_return, return_live);
             gtk::glib::ControlFlow::Break
         } else {

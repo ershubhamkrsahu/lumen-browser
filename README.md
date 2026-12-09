@@ -31,6 +31,20 @@ The separate return-latency harness is `bench/return-latency.sh live|discarded O
 
 The ten-tab benchmark uses `fixtures/workload-01.html` through `workload-10.html`. Each fixture exposes a unique `window.lumenFixtureId` and sets `window.lumenWorkloadComplete` only after its workload finishes. The benchmark fails if all ten completion signals are not observed.
 
+The first five-pair Helium comparison is reproducible with the release binary
+and disposable profiles:
+
+```sh
+./bench/helium-ten-tab.sh artifacts/helium-ten-tab.jsonl
+./bench/helium-one-tab.sh artifacts/helium-one-tab.jsonl
+```
+
+The recorded comparison matched page CSS metrics at `980x942 @ 2x`, but not
+the physical compositor surface. It found Lumen lower at one tab and higher at
+ten tabs; see `STATUS.md` for paired values and missing-sample accounting.
+The old 35.73% one-tab result remains labeled with its original workload and
+viewport and is not substituted by this experiment.
+
 ## Security boundary
 
 The current Wry/WebKitGTK prototype is not approved for general browsing: WebKitGTK's process/sandbox/site-isolation properties must be verified for the exact distro build. No certificate override, `--no-sandbox`, or single-process shortcut is used. See `docs/adr-0001-engine.md`.
