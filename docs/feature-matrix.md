@@ -10,5 +10,5 @@ Pinned comparison: Helium 0.22.7.1 / Chromium 158.0.8127.107.
 | Back/forward/reload | Navigate two controlled pages and exercise each control | partial: engine-backed actions wired; recorded GUI acceptance pending | `src/main.rs` |
 | Privacy defaults | Verify third-party storage/cookie and permission defaults | pending | — |
 | Content blocking | Verify known tracker fixture is blocked | unsupported in first slice | — |
-| Inactive tab reclamation | Compare ordinary background versus forced discarded tab | pending; Helium runtime probe blocked by sandboxed headless launch | — |
+| Inactive tab reclamation | Compare ordinary background versus forced discarded tab | partial: explicit discard drops/restores WebViews; paired memory/latency workload pending | `src/main.rs`, `artifacts/benchmark-results.json` |
 | Security | Invalid TLS, cross-origin fixture, denied permission, sandbox status | pending; general browsing is disabled until engine review | ADR-0001 |
