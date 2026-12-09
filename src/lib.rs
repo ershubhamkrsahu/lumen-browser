@@ -1,5 +1,47 @@
 use serde::{Deserialize, Serialize};
 
+pub const DEFAULT_SEARCH_PROVIDER: &str = "https://duckduckgo.com/?q={query}";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Bookmark {
+    pub title: String,
+    pub url: String,
+    pub added_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HistoryEntry {
+    pub title: String,
+    pub url: String,
+    pub visited_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PersistentData {
+    pub session: SessionState,
+    #[serde(default)]
+    pub bookmarks: Vec<Bookmark>,
+    #[serde(default)]
+    pub history: Vec<HistoryEntry>,
+    #[serde(default = "default_search_provider")]
+    pub search_provider: String,
+}
+
+fn default_search_provider() -> String {
+    DEFAULT_SEARCH_PROVIDER.to_string()
+}
+
+impl PersistentData {
+    pub fn from_session(session: SessionState) -> Self {
+        Self {
+            session,
+            bookmarks: Vec::new(),
+            history: Vec::new(),
+            search_provider: default_search_provider(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TabState {
     pub id: u64,
@@ -140,4 +182,65 @@ pub fn save_session_atomic(path: &std::path::Path, session: &SessionState) -> st
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, body)?;
     std::fs::rename(tmp, path)
+}
+
+pub fn encode_data(data: &PersistentData) -> Result<String, serde_json::Error> {
+    serde_json::to_string_pretty(data)
+}
+
+pub fn decode_data(input: &str) -> Result<PersistentData, serde_json::Error> {
+    let mut data: PersistentData = serde_json::from_str(input)?;
+    data.session.normalize_ids();
+    if data.search_provider.trim().is_empty() {
+        data.search_provider = default_search_provider();
+    }
+    Ok(data)
+}
+
+pub fn save_data_atomic(path: &std::path::Path, data: &PersistentData) -> std::io::Result<()> {
+    let body = encode_data(data).map_err(std::io::Error::other)?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, body)?;
+    std::fs::rename(tmp, path)
+}
+
+pub fn normalize_address(input: &str, search_provider: &str) -> Result<String, String> {
+    let input = input.trim();
+    if input.is_empty() {
+        return Err("Enter a web address or search terms".into());
+    }
+    if input.starts_with("https://") || input.starts_with("http://") || input.starts_with("file://")
+    {
+        return Ok(input.to_string());
+    }
+    if input.contains("://") || input.starts_with("javascript:") || input.starts_with("data:") {
+        return Err("That address scheme is not supported".into());
+    }
+    let looks_like_domain = !input.chars().any(char::is_whitespace)
+        && (input == "localhost"
+            || input.starts_with("localhost:")
+            || input.parse::<std::net::IpAddr>().is_ok()
+            || input.contains('.'));
+    if looks_like_domain {
+        return Ok(format!("https://{input}"));
+    }
+    let provider = if search_provider.contains("{query}") {
+        search_provider
+    } else {
+        DEFAULT_SEARCH_PROVIDER
+    };
+    Ok(provider.replace("{query}", &urlencoding(input)))
+}
+
+fn urlencoding(input: &str) -> String {
+    input
+        .bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (byte as char).to_string()
+            }
+            b' ' => "+".into(),
+            other => format!("%{other:02X}"),
+        })
+        .collect()
 }

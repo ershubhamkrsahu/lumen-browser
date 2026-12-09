@@ -1,7 +1,49 @@
 use lumen_browser::{
-    choose_lru_victim, decode_session, encode_session, DiscardEligibility, SessionState,
-    TabResidency, TabState,
+    choose_lru_victim, decode_data, decode_session, encode_session, save_data_atomic, Bookmark,
+    DiscardEligibility, PersistentData, SessionState, TabResidency, TabState,
 };
+
+#[test]
+fn address_bar_distinguishes_urls_domains_searches_and_unsupported_schemes() {
+    assert_eq!(
+        lumen_browser::normalize_address("https://docs.rs", "https://search/?q={query}").unwrap(),
+        "https://docs.rs"
+    );
+    assert_eq!(
+        lumen_browser::normalize_address("docs.rs", "https://search/?q={query}").unwrap(),
+        "https://docs.rs"
+    );
+    assert_eq!(
+        lumen_browser::normalize_address("Rust ownership", "https://search/?q={query}").unwrap(),
+        "https://search/?q=Rust+ownership"
+    );
+    assert!(
+        lumen_browser::normalize_address("javascript:alert(1)", "https://search/?q={query}")
+            .is_err()
+    );
+}
+
+#[test]
+fn profile_data_round_trip_preserves_bookmarks_and_history() {
+    let mut data = PersistentData::from_session(SessionState::new("https://example.com"));
+    data.bookmarks.push(Bookmark {
+        title: "Example".into(),
+        url: "https://example.com".into(),
+        added_at: 1,
+    });
+    data.history.push(lumen_browser::HistoryEntry {
+        title: "Example".into(),
+        url: "https://example.com".into(),
+        visited_at: 1,
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("state.json");
+    save_data_atomic(&path, &data).unwrap();
+    assert_eq!(
+        decode_data(&std::fs::read_to_string(path).unwrap()).unwrap(),
+        data
+    );
+}
 
 #[test]
 fn tabs_close_without_losing_the_last_tab() {

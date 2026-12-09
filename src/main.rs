@@ -1,5 +1,8 @@
 use gtk::prelude::*;
-use lumen_browser::{choose_lru_victim, save_session_atomic, SessionState, TabResidency, TabState};
+use lumen_browser::{
+    choose_lru_victim, normalize_address, save_data_atomic, Bookmark, HistoryEntry, PersistentData,
+    SessionState, TabResidency, TabState,
+};
 use std::{
     cell::RefCell,
     path::PathBuf,
@@ -35,9 +38,14 @@ struct Browser {
     auto_reclaim_limit: Option<usize>,
     usage_counter: u64,
     https_check_stage: u8,
+    bookmarks: Vec<Bookmark>,
+    history: Vec<HistoryEntry>,
+    closed_tabs: Vec<TabState>,
+    search_provider: String,
 }
 
 fn main() -> wry::Result<()> {
+    configure_runtime();
     std::env::set_var("WEBKIT_FORCE_SANDBOX", "1");
     gtk::init().expect("initialize GTK before configuring WebKit");
     let event_loop = EventLoop::new();
@@ -90,7 +98,10 @@ fn main() -> wry::Result<()> {
     content.set_vexpand(true);
     content.set_hexpand(true);
     root.pack_start(&content, true, true, 0);
-    let session = load_session().unwrap_or_else(|| SessionState::new(fixture_url("page-a.html")));
+    let data = load_data().unwrap_or_else(|| {
+        PersistentData::from_session(SessionState::new(fixture_url("page-a.html")))
+    });
+    let session = data.session;
     let active_index = session.active.min(session.tabs.len().saturating_sub(1));
     let active_state = session.tabs.get(active_index).cloned();
     let mut session = session;
@@ -100,9 +111,13 @@ fn main() -> wry::Result<()> {
         session.active = 0;
     }
     let active_id = active_state.as_ref().map(|state| state.id).unwrap_or(1);
-    let active_url = active_state
-        .map(|state| state.url)
-        .unwrap_or_else(|| fixture_url("page-a.html"));
+    let active_url = startup_url()
+        .or_else(|| {
+            active_state
+                .map(|state| state.url)
+                .or_else(|| Some(fixture_url("page-a.html")))
+        })
+        .unwrap();
     let restored_background = session.tabs.iter().skip(1).cloned().collect::<Vec<_>>();
     let browser = Rc::new(RefCell::new(Browser {
         tabs: Vec::new(),
@@ -118,28 +133,39 @@ fn main() -> wry::Result<()> {
             .and_then(|value| value.parse().ok()),
         usage_counter: 0,
         https_check_stage: 0,
+        bookmarks: data.bookmarks,
+        history: data.history,
+        closed_tabs: Vec::new(),
+        search_provider: data.search_provider,
     }));
     add_tab(&browser, active_url);
     for state in restored_background {
         add_metadata_tab(&browser, state);
     }
-    wire_chrome(&browser, back, forward, reload, go, new_tab, discard);
+    let bookmarks_button = gtk::Button::with_label("Bookmarks");
+    let history_button = gtk::Button::with_label("History");
+    let settings_button = gtk::Button::with_label("Settings");
+    navigation.pack_start(&bookmarks_button, false, false, 0);
+    navigation.pack_start(&history_button, false, false, 0);
+    navigation.pack_start(&settings_button, false, false, 0);
+    wire_chrome(
+        &browser,
+        back,
+        forward,
+        reload,
+        go,
+        new_tab,
+        discard,
+        bookmarks_button,
+        history_button,
+        settings_button,
+    );
     let address_for_shortcut = browser.borrow().address.clone();
+    let browser_for_shortcuts = Rc::clone(&browser);
     window
         .gtk_window()
         .connect_key_press_event(move |_, event| {
-            let is_ctrl_l = event.state().contains(gtk::gdk::ModifierType::CONTROL_MASK)
-                && event
-                    .keyval()
-                    .name()
-                    .is_some_and(|name| name.eq_ignore_ascii_case("l"));
-            if is_ctrl_l {
-                address_for_shortcut.grab_focus();
-                address_for_shortcut.select_region(0, -1);
-                gtk::glib::Propagation::Stop
-            } else {
-                gtk::glib::Propagation::Proceed
-            }
+            handle_shortcut(&browser_for_shortcuts, &address_for_shortcut, event)
         });
     root.show_all();
     if std::env::var("LUMEN_ACCEPTANCE").as_deref() == Ok("live-state") {
@@ -187,6 +213,33 @@ fn start_https_check(browser: Rc<RefCell<Browser>>) {
         browser.borrow().address.set_text(&target);
         navigate_from_address(&browser);
     });
+}
+
+fn configure_runtime() {
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    if args.iter().any(|arg| arg == "--profile") {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .expect("HOME is required for the browsing profile");
+        let state = home.join(".local/state/lumen-browser");
+        let cache = home.join(".cache/lumen-browser");
+        std::env::set_var("XDG_STATE_HOME", state);
+        std::env::set_var("XDG_CACHE_HOME", cache);
+        std::env::set_var("LUMEN_PREVIEW", "1");
+        std::env::set_var("LUMEN_ENABLE_NETWORK", "1");
+    }
+    if args.iter().any(|arg| arg == "--local-fixtures") {
+        std::env::remove_var("LUMEN_PREVIEW");
+        std::env::remove_var("LUMEN_ENABLE_NETWORK");
+    }
+}
+
+fn startup_url() -> Option<String> {
+    std::env::args()
+        .skip(1)
+        .find(|arg| !arg.starts_with('-'))
+        .and_then(|arg| normalize_address(&arg, lumen_browser::DEFAULT_SEARCH_PROVIDER).ok())
+        .filter(|url| allowed_navigation(url))
 }
 
 fn start_viewport_check(browser: Rc<RefCell<Browser>>) {
@@ -528,6 +581,9 @@ fn wire_chrome(
     go: gtk::Button,
     new_tab: gtk::Button,
     discard: gtk::Button,
+    bookmarks_button: gtk::Button,
+    history_button: gtk::Button,
+    settings_button: gtk::Button,
 ) {
     let app = Rc::clone(browser);
     back.connect_clicked(move |_| {
@@ -561,9 +617,268 @@ fn wire_chrome(
         .address
         .connect_activate(move |_| navigate_from_address(&app));
     let app = Rc::clone(browser);
-    new_tab.connect_clicked(move |_| add_tab(&app, fixture_url("page-b.html")));
+    new_tab.connect_clicked(move |_| add_tab(&app, new_tab_url(&app)));
     let app = Rc::clone(browser);
     discard.connect_clicked(move |_| discard_oldest_background(&app));
+    let app = Rc::clone(browser);
+    bookmarks_button.connect_clicked(move |_| show_bookmarks(&app));
+    let app = Rc::clone(browser);
+    history_button.connect_clicked(move |_| show_history(&app));
+    let app = Rc::clone(browser);
+    settings_button.connect_clicked(move |_| show_settings(&app));
+}
+
+fn handle_shortcut(
+    browser: &Rc<RefCell<Browser>>,
+    address: &gtk::Entry,
+    event: &gtk::gdk::EventKey,
+) -> gtk::glib::Propagation {
+    let state = event.state();
+    if !state.contains(gtk::gdk::ModifierType::CONTROL_MASK) {
+        return gtk::glib::Propagation::Proceed;
+    }
+    let key = event
+        .keyval()
+        .name()
+        .map(|name| name.to_ascii_lowercase())
+        .unwrap_or_default();
+    match (
+        key.as_str(),
+        state.contains(gtk::gdk::ModifierType::SHIFT_MASK),
+    ) {
+        ("l", _) => {
+            address.grab_focus();
+            address.select_region(0, -1);
+        }
+        ("r", false) => {
+            with_active(browser, |tab| {
+                if let Some(view) = tab.view.as_ref() {
+                    let _ = view.reload();
+                }
+            });
+        }
+        ("d", false) => toggle_bookmark(browser),
+        ("t", false) => add_tab(browser, new_tab_url(browser)),
+        ("t", true) => reopen_closed_tab(browser),
+        ("w", false) => {
+            if let Some(id) = browser.borrow().active_id {
+                close_tab(browser, id);
+            }
+        }
+        ("tab" | "iso_left_tab", shift) => cycle_tab(browser, !shift),
+        _ => return gtk::glib::Propagation::Proceed,
+    }
+    gtk::glib::Propagation::Stop
+}
+
+fn cycle_tab(browser: &Rc<RefCell<Browser>>, forward: bool) {
+    let (ids, active) = {
+        let app = browser.borrow();
+        (
+            app.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>(),
+            app.active_id,
+        )
+    };
+    if ids.len() < 2 {
+        return;
+    }
+    let index = ids.iter().position(|id| Some(*id) == active).unwrap_or(0);
+    let next = if forward {
+        (index + 1) % ids.len()
+    } else {
+        (index + ids.len() - 1) % ids.len()
+    };
+    switch_tab(browser, ids[next]);
+}
+
+fn toggle_bookmark(browser: &Rc<RefCell<Browser>>) {
+    let (url, title) = {
+        let app = browser.borrow();
+        let Some(id) = app.active_id else { return };
+        let Some(tab) = app.tabs.iter().find(|tab| tab.id == id) else {
+            return;
+        };
+        (tab.state.url.clone(), tab.state.title.clone())
+    };
+    if url.is_empty() {
+        return;
+    }
+    let mut app = browser.borrow_mut();
+    if let Some(index) = app
+        .bookmarks
+        .iter()
+        .position(|bookmark| bookmark.url == url)
+    {
+        app.bookmarks.remove(index);
+        app.status.set_text("Bookmark removed");
+    } else {
+        let added_at = app.bookmarks.len() as u64 + 1;
+        app.bookmarks.push(Bookmark {
+            title,
+            url,
+            added_at,
+        });
+        app.status.set_text("Bookmarked");
+    }
+    persist_session(&app);
+}
+
+fn reopen_closed_tab(browser: &Rc<RefCell<Browser>>) {
+    let Some(state) = browser.borrow_mut().closed_tabs.pop() else {
+        browser.borrow().status.set_text("No closed tab to reopen");
+        return;
+    };
+    let url = state.url.clone();
+    add_tab(browser, url);
+    browser.borrow().status.set_text("Reopened closed tab");
+}
+
+fn show_bookmarks(browser: &Rc<RefCell<Browser>>) {
+    let window = gtk::Window::new(gtk::WindowType::Toplevel);
+    window.set_title("Lumen Bookmarks");
+    window.set_default_size(620, 420);
+    let list = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    list.set_margin_top(12);
+    list.set_margin_bottom(12);
+    list.set_margin_start(12);
+    list.set_margin_end(12);
+    let bookmarks = browser.borrow().bookmarks.clone();
+    if bookmarks.is_empty() {
+        list.pack_start(
+            &gtk::Label::new(Some("No bookmarks yet. Press Ctrl+D on a page.")),
+            false,
+            false,
+            0,
+        );
+    }
+    for bookmark in bookmarks {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let open = gtk::Button::with_label(&format!("{} — {}", bookmark.title, bookmark.url));
+        open.set_hexpand(true);
+        let remove = gtk::Button::with_label("Remove");
+        let app = Rc::clone(browser);
+        let url = bookmark.url.clone();
+        open.connect_clicked(move |_| add_tab(&app, url.clone()));
+        let app = Rc::clone(browser);
+        let url = bookmark.url.clone();
+        let window_for_remove = window.clone();
+        remove.connect_clicked(move |_| {
+            let mut app = app.borrow_mut();
+            app.bookmarks.retain(|item| item.url != url);
+            persist_session(&app);
+            window_for_remove.close();
+        });
+        row.pack_start(&open, true, true, 0);
+        row.pack_start(&remove, false, false, 0);
+        list.pack_start(&row, false, false, 0);
+    }
+    window.add(&list);
+    window.show_all();
+}
+
+fn show_history(browser: &Rc<RefCell<Browser>>) {
+    let window = gtk::Window::new(gtk::WindowType::Toplevel);
+    window.set_title("Lumen History");
+    window.set_default_size(700, 520);
+    let outer = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    outer.set_margin_top(12);
+    outer.set_margin_bottom(12);
+    outer.set_margin_start(12);
+    outer.set_margin_end(12);
+    let search = gtk::Entry::new();
+    search.set_placeholder_text(Some("Search history"));
+    let list = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    let mut rows = Vec::new();
+    for item in browser.borrow().history.iter().rev().cloned() {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        let button = gtk::Button::with_label(&format!("{} — {}", item.title, item.url));
+        button.set_hexpand(true);
+        let app = Rc::clone(browser);
+        let url = item.url.clone();
+        button.connect_clicked(move |_| add_tab(&app, url.clone()));
+        row.pack_start(&button, true, true, 0);
+        let widget: gtk::Widget = row.clone().upcast();
+        rows.push((
+            widget,
+            format!("{} {}", item.title, item.url).to_ascii_lowercase(),
+        ));
+        list.pack_start(&row, false, false, 0);
+    }
+    let rows_for_filter = rows;
+    search.connect_changed(move |entry| {
+        let query = entry.text().to_ascii_lowercase();
+        for (row, text) in &rows_for_filter {
+            row.set_visible(query.is_empty() || text.contains(&query));
+        }
+    });
+    let clear = gtk::Button::with_label("Clear history");
+    let app = Rc::clone(browser);
+    let window_for_clear = window.clone();
+    clear.connect_clicked(move |_| {
+        let mut app = app.borrow_mut();
+        app.history.clear();
+        persist_session(&app);
+        window_for_clear.close();
+    });
+    outer.pack_start(&search, false, false, 0);
+    outer.pack_start(&list, true, true, 0);
+    outer.pack_start(&clear, false, false, 0);
+    window.add(&outer);
+    window.show_all();
+}
+
+fn show_settings(browser: &Rc<RefCell<Browser>>) {
+    let window = gtk::Window::new(gtk::WindowType::Toplevel);
+    window.set_title("Lumen Settings");
+    window.set_default_size(620, 180);
+    let box_ = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    box_.set_margin_top(12);
+    box_.set_margin_bottom(12);
+    box_.set_margin_start(12);
+    box_.set_margin_end(12);
+    box_.pack_start(
+        &gtk::Label::new(Some("Search provider URL (use {query}):")),
+        false,
+        false,
+        0,
+    );
+    let provider = gtk::Entry::new();
+    provider.set_text(&browser.borrow().search_provider);
+    let save = gtk::Button::with_label("Save");
+    let app = Rc::clone(browser);
+    let window_for_save = window.clone();
+    let provider_for_save = provider.clone();
+    save.connect_clicked(move |_| {
+        let value = provider_for_save.text().to_string();
+        if !value.contains("{query}") {
+            app.borrow()
+                .status
+                .set_text("Search provider must contain {query}");
+            return;
+        }
+        let mut app = app.borrow_mut();
+        app.search_provider = value;
+        persist_session(&app);
+        app.status.set_text("Search provider saved");
+        window_for_save.close();
+    });
+    box_.pack_start(&provider, false, false, 0);
+    box_.pack_start(&save, false, false, 0);
+    window.add(&box_);
+    window.show_all();
+}
+
+fn new_tab_url(_browser: &Rc<RefCell<Browser>>) -> String {
+    if network_enabled() {
+        "https://duckduckgo.com/".into()
+    } else {
+        fixture_url("page-b.html")
+    }
+}
+
+fn network_enabled() -> bool {
+    std::env::var("LUMEN_PREVIEW").as_deref() == Ok("1")
+        && std::env::var_os("LUMEN_ENABLE_NETWORK").is_some()
 }
 
 fn add_tab(browser: &Rc<RefCell<Browser>>, url: String) {
@@ -738,9 +1053,52 @@ fn build_view(browser: &Rc<RefCell<Browser>>, id: u64, url: &str, content: &gtk:
     let app_for_page = Rc::clone(browser);
     let app_for_title = Rc::clone(browser);
     let app_for_nav = Rc::clone(browser);
+    let app_for_ipc = Rc::clone(browser);
     let view = WebViewBuilder::new()
         .with_focused(false)
+        .with_initialization_script(
+            r#"(() => {
+                const openInTab = (event) => {
+                    const link = event.target && event.target.closest
+                        ? event.target.closest('a[href]') : null;
+                    if (!link) return;
+                    const requested = event.button === 1 || event.ctrlKey || event.metaKey || link.target === '_blank';
+                    if (!requested || !event.isTrusted) return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    if (window.ipc) window.ipc.postMessage(JSON.stringify({kind:'open-new-tab',url:link.href}));
+                };
+                document.addEventListener('click', openInTab, true);
+                document.addEventListener('auxclick', openInTab, true);
+            })();"#,
+        )
+        .with_ipc_handler(move |request| {
+            let Ok(message) = serde_json::from_str::<serde_json::Value>(request.body()) else {
+                return;
+            };
+            if message.get("kind").and_then(serde_json::Value::as_str) != Some("open-new-tab") {
+                return;
+            }
+            let Some(url) = message.get("url").and_then(serde_json::Value::as_str) else {
+                return;
+            };
+            if allowed_navigation(url) {
+                add_tab(&app_for_ipc, url.to_string());
+            } else {
+                app_for_ipc
+                    .borrow()
+                    .status
+                    .set_text("New-tab navigation blocked by the browsing policy");
+            }
+        })
         .with_on_page_load_handler(move |event, loaded_url| {
+            if let wry::PageLoadEvent::Started = event {
+                let app = app_for_page.borrow();
+                if app.active_id == Some(id) {
+                    app.status.set_text("Loading…");
+                }
+                return;
+            }
             if let wry::PageLoadEvent::Finished = event {
                 let mut app = app_for_page.borrow_mut();
                 let mut https_action = 0_u8;
@@ -775,11 +1133,33 @@ fn build_view(browser: &Rc<RefCell<Browser>>, id: u64, url: &str, content: &gtk:
                     tab.url = loaded_url.clone();
                     tab.residency = TabResidency::Live;
                 }
+                let title = app
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.id == id)
+                    .map(|tab| tab.state.title.clone())
+                    .unwrap_or_else(|| loaded_url.clone());
+                if app
+                    .history
+                    .last()
+                    .is_none_or(|entry| entry.url != loaded_url)
+                {
+                    let visited_at = app.history.len() as u64 + 1;
+                    app.history.push(HistoryEntry {
+                        title,
+                        url: loaded_url.clone(),
+                        visited_at,
+                    });
+                    if app.history.len() > 500 {
+                        let excess = app.history.len() - 500;
+                        app.history.drain(0..excess);
+                    }
+                }
                 persist_session(&app);
                 if app.active_id == Some(id) {
                     app.address.set_text(&loaded_url);
                     app.status.set_text(if loaded_url.starts_with("https://") {
-                        "Loaded HTTPS preview"
+                        "Loaded HTTPS page"
                     } else {
                         "Loaded controlled fixture"
                     });
@@ -912,6 +1292,10 @@ fn close_tab(browser: &Rc<RefCell<Browser>>, id: u64) {
     };
     let was_active = app.active_id == Some(id);
     let closed = app.tabs.remove(index);
+    app.closed_tabs.push(closed.state.clone());
+    if app.closed_tabs.len() > 20 {
+        app.closed_tabs.remove(0);
+    }
     if let Some(view) = closed.view {
         app.content.remove(&view.webview());
         drop(view);
@@ -934,14 +1318,26 @@ fn with_active(browser: &Rc<RefCell<Browser>>, action: impl FnOnce(&Tab)) {
     }
 }
 fn navigate_from_address(browser: &Rc<RefCell<Browser>>) {
-    let address = browser.borrow().address.text().to_string();
+    let (input, provider) = {
+        let app = browser.borrow();
+        (app.address.text().to_string(), app.search_provider.clone())
+    };
+    let address = match normalize_address(&input, &provider) {
+        Ok(address) => address,
+        Err(message) => {
+            browser.borrow().status.set_text(&message);
+            return;
+        }
+    };
     if !allowed_navigation(&address) {
-        browser
-            .borrow()
-            .status
-            .set_text("Navigation denied: local fixtures only");
+        browser.borrow().status.set_text(if network_enabled() {
+            "Navigation blocked: only HTTPS and localhost are allowed"
+        } else {
+            "Browsing profile disabled: use --profile for HTTPS"
+        });
         return;
     }
+    browser.borrow().status.set_text("Loading…");
     with_active(browser, |tab| {
         if let Some(view) = tab.view.as_ref() {
             let _ = view.load_url(&address);
@@ -973,21 +1369,32 @@ fn fixture_url(name: &str) -> String {
 }
 
 fn persist_session(browser: &Browser) {
-    let path = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/tmp"))
-        .join("lumen-browser-session.json");
+    let path = data_path();
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let _ = save_session_atomic(&path, &browser.session);
+    let data = PersistentData {
+        session: browser.session.clone(),
+        bookmarks: browser.bookmarks.clone(),
+        history: browser.history.clone(),
+        search_provider: browser.search_provider.clone(),
+    };
+    let _ = save_data_atomic(&path, &data);
 }
 
-fn load_session() -> Option<SessionState> {
-    let path = std::env::var_os("XDG_STATE_HOME")
+fn data_path() -> PathBuf {
+    std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/tmp"))
-        .join("lumen-browser-session.json");
-    let input = std::fs::read_to_string(path).ok()?;
-    lumen_browser::decode_session(&input).ok()
+        .unwrap_or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("/tmp"))
+                .join(".local/state/lumen-browser")
+        })
+        .join("lumen-browser-state.json")
+}
+
+fn load_data() -> Option<PersistentData> {
+    let input = std::fs::read_to_string(data_path()).ok()?;
+    lumen_browser::decode_data(&input).ok()
 }

@@ -13,6 +13,35 @@ LUMEN_SYSROOT=/path/to/system-or-user-webkit-sysroot ./scripts/env.sh cargo run 
 LUMEN_SYSROOT=/path/to/system-or-user-webkit-sysroot ./scripts/env.sh cargo test
 ```
 
+## Install for the app launcher
+
+From this checkout, run:
+
+```sh
+./scripts/install-user.sh
+```
+
+This installs `~/.local/bin/lumen-browser` and a `Lumen Browser` desktop entry
+under `~/.local/share/applications`. The entry launches `lumen-browser
+--profile`, which enables the restricted HTTPS preview without inheriting
+terminal variables. The browsing profile stores session, bookmarks, and
+history in `~/.local/state/lumen-browser/lumen-browser-state.json`; WebKit
+cache data uses `~/.cache/lumen-browser`. Development remains local-only with:
+
+```sh
+LUMEN_SYSROOT=/path/to/system-or-user-webkit-sysroot \
+  ./scripts/env.sh cargo run --release -- --local-fixtures
+```
+
+Run the install command again to update the installed binary and desktop entry.
+
+The address bar accepts HTTPS URLs, bare domains, and search text. Searches use
+DuckDuckGo by default (`https://duckduckgo.com/?q={query}`); change the template
+from the in-app Settings window. Ctrl+T/W/Shift+T create, close, and reopen
+tabs; Ctrl+Tab and Ctrl+Shift+Tab cycle tabs; Ctrl+L focuses the address bar;
+Ctrl+R reloads; and Ctrl+D toggles a bookmark. Bookmarks and searchable history
+are available from the native toolbar and persist in the browsing profile.
+
 The managed host has Rust installed. Its WebKitGTK runtime was unpacked into a user-local sysroot for compilation, but runtime helper paths are absolute; a normal host should install the distro `webkit2gtk-4.1` package instead.
 
 ## Benchmark
