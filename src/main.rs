@@ -1794,7 +1794,9 @@ fn build_shell_view(
 ) -> WebView {
     let app = Rc::clone(browser);
     let views = Rc::clone(&shell_views);
+    let focused = chrome != "settings";
     WebViewBuilder::new()
+        .with_focused(focused)
         .with_transparent(false)
         .with_custom_protocol("lumen-shell".into(), move |_id, request| {
             let relative = request.uri().path().trim_start_matches('/').to_string();
