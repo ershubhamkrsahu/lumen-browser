@@ -908,6 +908,7 @@ fn show_settings(browser: &Rc<RefCell<Browser>>) {
     let provider = gtk::Entry::new();
     provider.set_text(&browser.borrow().search_provider);
     let save = gtk::Button::with_label("Save");
+    let restore = gtk::Button::with_label("Restore defaults");
     let theme_label = gtk::Label::new(Some("Browser chrome theme:"));
     let theme_buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     let system_theme = gtk::Button::with_label("System");
@@ -936,10 +937,28 @@ fn show_settings(browser: &Rc<RefCell<Browser>>) {
         app.status.set_text("Search provider saved");
         window_for_save.close();
     });
+    let app = Rc::clone(browser);
+    let window_for_restore = window.clone();
+    restore.connect_clicked(move |_| {
+        let mut app = app.borrow_mut();
+        app.preferences = Preferences::default();
+        set_chrome_theme(false);
+        if let Some(id) = app.active_id {
+            if let Some(tab) = app.tabs.iter().find(|tab| tab.id == id) {
+                if let Some(view) = tab.view.as_ref() {
+                    view.webview().set_zoom_level(1.0);
+                }
+            }
+        }
+        persist_session(&app);
+        app.status.set_text("Settings restored to defaults");
+        window_for_restore.close();
+    });
     provider_section.pack_start(&provider, false, false, 0);
     provider_section.pack_start(&save, false, false, 0);
     provider_section.pack_start(&theme_label, false, false, 0);
     provider_section.pack_start(&theme_buttons, false, false, 0);
+    provider_section.pack_start(&restore, false, false, 0);
     box_.pack_start(&provider_section, false, false, 0);
     searchable.push((
         provider_section.clone().upcast(),
