@@ -57,6 +57,7 @@ struct Browser {
     preferences: Preferences,
     settings_window: Option<gtk::Window>,
     shell_views: Option<Rc<RefCell<Vec<WebView>>>>,
+    settings_host: Option<gtk::Box>,
     settings_open: bool,
 }
 
@@ -203,6 +204,7 @@ fn main() -> wry::Result<()> {
         preferences: data.preferences,
         settings_window: None,
         shell_views: None,
+        settings_host: None,
         settings_open: false,
     }));
     add_tab(&browser, active_url);
@@ -268,6 +270,9 @@ fn main() -> wry::Result<()> {
         result
     });
     root.show_all();
+    if let Some(host) = browser.borrow().settings_host.as_ref() {
+        host.hide();
+    }
     if std::env::var("LUMEN_ACCEPTANCE").as_deref() == Ok("live-state") {
         start_live_state_acceptance(Rc::clone(&browser));
     }
@@ -1716,6 +1721,15 @@ fn install_react_chrome(
     root.remove(content);
     root.set_vexpand(true);
     content.set_vexpand(true);
+    let content_overlay = gtk::Overlay::new();
+    content_overlay.set_vexpand(true);
+    content_overlay.set_hexpand(true);
+    content_overlay.add(content);
+    let settings_host = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    settings_host.set_vexpand(true);
+    settings_host.set_hexpand(true);
+    settings_host.hide();
+    content_overlay.add_overlay(&settings_host);
     let toolbar_host = gtk::Box::new(gtk::Orientation::Vertical, 0);
     toolbar_host.set_size_request(-1, 56);
     toolbar_host.set_hexpand(true);
@@ -1731,23 +1745,24 @@ fn install_react_chrome(
         -1,
     );
     if browser.borrow().preferences.sidebar_side == "right" {
-        body.pack_start(content, true, true, 0);
+        body.pack_start(&content_overlay, true, true, 0);
         body.pack_start(&sidebar_host, false, true, 0);
     } else {
         body.pack_start(&sidebar_host, false, true, 0);
-        body.pack_start(content, true, true, 0);
+        body.pack_start(&content_overlay, true, true, 0);
     }
     root.pack_start(&toolbar_host, false, false, 0);
     root.pack_start(&body, true, true, 0);
     let shell_views = Rc::new(RefCell::new(Vec::<WebView>::new()));
     let toolbar = build_shell_view(browser, &toolbar_host, "toolbar", Rc::clone(&shell_views));
     let sidebar = build_shell_view(browser, &sidebar_host, "sidebar", Rc::clone(&shell_views));
-    let settings = build_shell_view(browser, content, "settings", Rc::clone(&shell_views));
-    settings.webview().hide();
+    let settings = build_shell_view(browser, &settings_host, "settings", Rc::clone(&shell_views));
+    settings_host.hide();
     shell_views.borrow_mut().push(toolbar);
     shell_views.borrow_mut().push(sidebar);
     shell_views.borrow_mut().push(settings);
     browser.borrow_mut().shell_views = Some(Rc::clone(&shell_views));
+    browser.borrow_mut().settings_host = Some(settings_host);
     broadcast_shell_state(browser, &shell_views);
     Ok(ReactChrome { views: shell_views })
 }
@@ -1935,15 +1950,15 @@ fn shell_state(browser: &Browser) -> serde_json::Value {
 
 fn show_react_settings(browser: &Rc<RefCell<Browser>>) {
     let views = browser.borrow().shell_views.clone();
-    let Some(views) = views else { return };
+    let Some(_views) = views else { return };
     let mut app = browser.borrow_mut();
     for tab in &app.tabs {
         if let Some(view) = tab.view.as_ref() {
             view.webview().hide();
         }
     }
-    if let Some(settings) = views.borrow().get(2) {
-        settings.webview().show();
+    if let Some(host) = app.settings_host.as_ref() {
+        host.show_all();
     }
     app.settings_open = true;
 }
@@ -1961,6 +1976,9 @@ fn close_react_settings(browser: &Rc<RefCell<Browser>>) {
     if let Some(id) = active {
         let mut app = browser.borrow_mut();
         app.settings_open = false;
+        if let Some(host) = app.settings_host.as_ref() {
+            host.hide();
+        }
         if let Some(tab) = app.tabs.iter().find(|tab| tab.id == id) {
             if let Some(view) = tab.view.as_ref() {
                 view.webview().show();

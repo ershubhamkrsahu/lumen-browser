@@ -147,3 +147,5 @@ default beside the Rust-owned WebKit page. The GTK path remains available with:
 The native Wayland check verified Ctrl+L → `https://example.com` → Enter,
 committed URL reflection, second-tab creation, Ctrl+Shift+Tab switching, and a
 `739x999` page viewport matching its WebKit allocation.
+In the installed React shell, the main menu opens the trusted page-area Settings
+view; Escape returns to the page.
