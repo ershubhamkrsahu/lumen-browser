@@ -1,5 +1,5 @@
 use gtk::prelude::*;
-use lumen_browser::{save_session_atomic, SessionState, TabState};
+use lumen_browser::{save_session_atomic, SessionState, TabResidency, TabState};
 use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
 use tao::{
     event::{Event, WindowEvent},
@@ -12,7 +12,7 @@ use wry::{WebView, WebViewBuilder, WebViewBuilderExtUnix};
 struct Tab {
     id: u64,
     state: TabState,
-    view: WebView,
+    view: Option<WebView>,
     tab_button: gtk::Button,
     tab_container: gtk::Box,
 }
@@ -48,12 +48,14 @@ fn main() -> wry::Result<()> {
     address.set_text("Fixture A");
     let go = gtk::Button::with_label("Go");
     let new_tab = gtk::Button::with_label("＋");
+    let discard = gtk::Button::with_label("Discard inactive");
     navigation.pack_start(&back, false, false, 0);
     navigation.pack_start(&forward, false, false, 0);
     navigation.pack_start(&reload, false, false, 0);
     navigation.pack_start(&address, true, true, 0);
     navigation.pack_start(&go, false, false, 0);
     navigation.pack_start(&new_tab, false, false, 0);
+    navigation.pack_start(&discard, false, false, 0);
     let tab_bar = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     let status = gtk::Label::new(Some("Ready: local fixtures only"));
     status.set_xalign(0.0);
@@ -76,7 +78,7 @@ fn main() -> wry::Result<()> {
         status,
     }));
     add_tab(&browser, fixture_url("page-a.html"));
-    wire_chrome(&browser, back, forward, reload, go, new_tab);
+    wire_chrome(&browser, back, forward, reload, go, new_tab, discard);
     event_loop.run(move |event, _, control_flow| {
         *control_flow =
             ControlFlow::WaitUntil(std::time::Instant::now() + Duration::from_millis(50));
@@ -97,23 +99,30 @@ fn wire_chrome(
     reload: gtk::Button,
     go: gtk::Button,
     new_tab: gtk::Button,
+    discard: gtk::Button,
 ) {
     let app = Rc::clone(browser);
     back.connect_clicked(move |_| {
         with_active(&app, |tab| {
-            let _ = tab.view.evaluate_script("history.back();");
+            if let Some(view) = tab.view.as_ref() {
+                let _ = view.evaluate_script("history.back();");
+            }
         })
     });
     let app = Rc::clone(browser);
     forward.connect_clicked(move |_| {
         with_active(&app, |tab| {
-            let _ = tab.view.evaluate_script("history.forward();");
+            if let Some(view) = tab.view.as_ref() {
+                let _ = view.evaluate_script("history.forward();");
+            }
         })
     });
     let app = Rc::clone(browser);
     reload.connect_clicked(move |_| {
         with_active(&app, |tab| {
-            let _ = tab.view.reload();
+            if let Some(view) = tab.view.as_ref() {
+                let _ = view.reload();
+            }
         })
     });
     let app = Rc::clone(browser);
@@ -125,6 +134,8 @@ fn wire_chrome(
         .connect_activate(move |_| navigate_from_address(&app));
     let app = Rc::clone(browser);
     new_tab.connect_clicked(move |_| add_tab(&app, fixture_url("page-b.html")));
+    let app = Rc::clone(browser);
+    discard.connect_clicked(move |_| discard_oldest_background(&app));
 }
 
 fn add_tab(browser: &Rc<RefCell<Browser>>, url: String) {
@@ -134,20 +145,111 @@ fn add_tab(browser: &Rc<RefCell<Browser>>, url: String) {
         app.next_id += 1;
         (id, app.content.clone(), app.tab_bar.clone())
     };
+    let view = build_view(browser, id, &url, &content);
+    let _ = view.set_visible(false);
+    let tab_button = gtk::Button::with_label(&format!("Tab {}", id));
+    let close_button = gtk::Button::with_label("×");
+    let tab_button_box = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    tab_button_box.pack_start(&tab_button, false, false, 0);
+    tab_button_box.pack_start(&close_button, false, false, 0);
+    tab_bar.pack_start(&tab_button_box, false, false, 0);
+    tab_bar.show_all();
+    let state = TabState {
+        id,
+        title: format!("Tab {}", id),
+        url: url.clone(),
+        scroll_y: 0,
+        form_state: String::new(),
+        residency: TabResidency::Live,
+        last_used: 0,
+    };
+    {
+        let mut app = browser.borrow_mut();
+        if app.tabs.is_empty() {
+            app.session.tabs[0].url = url.clone();
+        } else {
+            app.session.add_tab(url.clone());
+        }
+        app.tabs.push(Tab {
+            id,
+            state,
+            view: Some(view),
+            tab_button: tab_button.clone(),
+            tab_container: tab_button_box.clone(),
+        });
+        persist_session(&app);
+    }
+    let app = Rc::clone(browser);
+    tab_button.connect_clicked(move |_| switch_tab(&app, id));
+    let app = Rc::clone(browser);
+    close_button.connect_clicked(move |_| close_tab(&app, id));
+    switch_tab(browser, id);
+}
+
+fn switch_tab(browser: &Rc<RefCell<Browser>>, id: u64) {
+    let needs_materialization = browser
+        .borrow()
+        .tabs
+        .iter()
+        .find(|tab| tab.id == id)
+        .map(|tab| tab.view.is_none())
+        .unwrap_or(false);
+    if needs_materialization {
+        let (url, content) = {
+            let app = browser.borrow();
+            let tab = app
+                .tabs
+                .iter()
+                .find(|tab| tab.id == id)
+                .expect("tab exists");
+            (tab.state.url.clone(), app.content.clone())
+        };
+        let view = build_view(browser, id, &url, &content);
+        let mut app = browser.borrow_mut();
+        if let Some(tab) = app.tabs.iter_mut().find(|tab| tab.id == id) {
+            tab.view = Some(view);
+            tab.state.residency = TabResidency::Live;
+        }
+    }
+    let mut app = browser.borrow_mut();
+    if !app.tabs.iter().any(|tab| tab.id == id) {
+        return;
+    }
+    app.active_id = Some(id);
+    let active_url = app
+        .tabs
+        .iter()
+        .find(|tab| tab.id == id)
+        .map(|tab| tab.state.url.clone())
+        .unwrap_or_default();
+    for tab in &app.tabs {
+        let active = tab.id == id;
+        if let Some(view) = tab.view.as_ref() {
+            let _ = view.set_visible(active);
+        }
+        tab.tab_button.set_sensitive(!active);
+    }
+    app.address.set_text(&active_url);
+    app.status.set_text(&format!("Active tab {}", id));
+}
+
+fn build_view(browser: &Rc<RefCell<Browser>>, id: u64, url: &str, content: &gtk::Fixed) -> WebView {
     let app_for_page = Rc::clone(browser);
     let app_for_title = Rc::clone(browser);
     let app_for_nav = Rc::clone(browser);
-    let builder = WebViewBuilder::new()
-        .with_url(&url)
+    WebViewBuilder::new()
+        .with_url(url)
         .with_focused(false)
         .with_on_page_load_handler(move |event, loaded_url| {
             if let wry::PageLoadEvent::Finished = event {
                 let mut app = app_for_page.borrow_mut();
                 if let Some(tab) = app.tabs.iter_mut().find(|tab| tab.id == id) {
                     tab.state.url = loaded_url.clone();
+                    tab.state.residency = TabResidency::Live;
                 }
                 if let Some(tab) = app.session.tabs.iter_mut().find(|tab| tab.id == id) {
                     tab.url = loaded_url.clone();
+                    tab.residency = TabResidency::Live;
                 }
                 persist_session(&app);
                 if app.active_id == Some(id) {
@@ -176,67 +278,32 @@ fn add_tab(browser: &Rc<RefCell<Browser>>, url: String) {
                     .set_text("Navigation denied: local fixtures only");
             }
             allowed
-        });
-    let view = builder
-        .build_gtk(&content)
-        .expect("create WebKitGTK tab view");
-    let _ = view.set_visible(false);
-    let tab_button = gtk::Button::with_label(&format!("Tab {}", id));
-    let close_button = gtk::Button::with_label("×");
-    let tab_button_box = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    tab_button_box.pack_start(&tab_button, false, false, 0);
-    tab_button_box.pack_start(&close_button, false, false, 0);
-    tab_bar.pack_start(&tab_button_box, false, false, 0);
-    tab_bar.show_all();
-    let state = TabState {
-        id,
-        title: format!("Tab {}", id),
-        url: url.clone(),
-        scroll_y: 0,
-        form_state: String::new(),
-    };
-    {
-        let mut app = browser.borrow_mut();
-        if app.tabs.is_empty() {
-            app.session.tabs[0].url = url.clone();
-        } else {
-            app.session.add_tab(url.clone());
-        }
-        app.tabs.push(Tab {
-            id,
-            state,
-            view,
-            tab_button: tab_button.clone(),
-            tab_container: tab_button_box.clone(),
-        });
-        persist_session(&app);
-    }
-    let app = Rc::clone(browser);
-    tab_button.connect_clicked(move |_| switch_tab(&app, id));
-    let app = Rc::clone(browser);
-    close_button.connect_clicked(move |_| close_tab(&app, id));
-    switch_tab(browser, id);
+        })
+        .build_gtk(content)
+        .expect("create WebKitGTK tab view")
 }
 
-fn switch_tab(browser: &Rc<RefCell<Browser>>, id: u64) {
+fn discard_oldest_background(browser: &Rc<RefCell<Browser>>) {
     let mut app = browser.borrow_mut();
-    if !app.tabs.iter().any(|tab| tab.id == id) {
-        return;
-    }
-    app.active_id = Some(id);
-    let active_url = app
+    let id = app
         .tabs
         .iter()
-        .find(|tab| tab.id == id)
-        .map(|tab| tab.state.url.clone())
-        .unwrap_or_default();
-    for tab in &app.tabs {
-        let active = tab.id == id;
-        let _ = tab.view.set_visible(active);
-        tab.tab_button.set_sensitive(!active);
+        .find(|tab| tab.id != app.active_id.unwrap_or(0) && tab.view.is_some())
+        .map(|tab| tab.id);
+    let Some(id) = id else {
+        app.status.set_text("No eligible live background tab");
+        return;
+    };
+    if let Some(tab) = app.tabs.iter_mut().find(|tab| tab.id == id) {
+        tab.view.take();
+        tab.state.residency = TabResidency::Discarded;
     }
-    app.address.set_text(&active_url);
-    app.status.set_text(&format!("Active tab {}", id));
+    if let Some(tab) = app.session.tabs.iter_mut().find(|tab| tab.id == id) {
+        tab.residency = TabResidency::Discarded;
+    }
+    persist_session(&app);
+    app.status
+        .set_text(&format!("Discarded inactive tab {}", id));
 }
 fn close_tab(browser: &Rc<RefCell<Browser>>, id: u64) {
     let mut app = browser.borrow_mut();
@@ -277,7 +344,9 @@ fn navigate_from_address(browser: &Rc<RefCell<Browser>>) {
         return;
     }
     with_active(browser, |tab| {
-        let _ = tab.view.load_url(&address);
+        if let Some(view) = tab.view.as_ref() {
+            let _ = view.load_url(&address);
+        }
     });
 }
 fn allowed_navigation(url: &str) -> bool {

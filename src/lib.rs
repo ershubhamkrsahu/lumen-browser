@@ -7,6 +7,10 @@ pub struct TabState {
     pub url: String,
     pub scroll_y: u32,
     pub form_state: String,
+    #[serde(default)]
+    pub residency: TabResidency,
+    #[serde(default)]
+    pub last_used: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -55,6 +59,8 @@ impl SessionState {
                 url: url.into(),
                 scroll_y: 0,
                 form_state: String::new(),
+                residency: TabResidency::Live,
+                last_used: 0,
             }],
         }
     }
@@ -68,6 +74,8 @@ impl SessionState {
             url: url.into(),
             scroll_y: 0,
             form_state: String::new(),
+            residency: TabResidency::Live,
+            last_used: 0,
         });
         self.active = self.tabs.len() - 1;
         self.active
