@@ -1,5 +1,6 @@
 use gtk::atk::prelude::*;
 use gtk::prelude::*;
+mod bridge;
 use lumen_browser::{
     choose_lru_victim, normalize_address, save_data_atomic, Bookmark, HistoryEntry, PersistentData,
     Preferences, SessionState, TabResidency, TabState,
@@ -1688,6 +1689,48 @@ fn build_view(browser: &Rc<RefCell<Browser>>, id: u64, url: &str, content: &gtk:
             let Ok(message) = serde_json::from_str::<serde_json::Value>(request.body()) else {
                 return;
             };
+            if message.get("kind").and_then(serde_json::Value::as_str)
+                == Some("browser-command")
+            {
+                if let Some(command) = bridge::parse_trusted(
+                    request.body(),
+                    request.uri().scheme_str(),
+                ) {
+                    match command {
+                        bridge::BrowserCommand::Navigate { url } => {
+                            if allowed_navigation(&url) {
+                                with_active(&app_for_ipc, |tab| {
+                                    if let Some(view) = tab.view.as_ref() {
+                                        let _ = view.load_url(&url);
+                                    }
+                                });
+                            }
+                        }
+                        bridge::BrowserCommand::CreateTab { url } => {
+                            add_tab(&app_for_ipc, url.unwrap_or_else(|| new_tab_url(&app_for_ipc)));
+                        }
+                        bridge::BrowserCommand::CloseTab { id } => close_tab(&app_for_ipc, id),
+                        bridge::BrowserCommand::ActivateTab { id } => switch_tab(&app_for_ipc, id),
+                        bridge::BrowserCommand::Reload { id } => with_tab(&app_for_ipc, id, |tab| {
+                            if let Some(view) = tab.view.as_ref() { let _ = view.reload(); }
+                        }),
+                        bridge::BrowserCommand::Back { id } => with_tab(&app_for_ipc, id, |tab| {
+                            if let Some(view) = tab.view.as_ref() { let _ = view.evaluate_script("history.back();"); }
+                        }),
+                        bridge::BrowserCommand::Forward { id } => with_tab(&app_for_ipc, id, |tab| {
+                            if let Some(view) = tab.view.as_ref() { let _ = view.evaluate_script("history.forward();"); }
+                        }),
+                        bridge::BrowserCommand::Stop { id } => with_tab(&app_for_ipc, id, |tab| {
+                            if let Some(view) = tab.view.as_ref() { let _ = view.evaluate_script("window.stop();"); }
+                        }),
+                        bridge::BrowserCommand::ToggleDevTools => {}
+                        bridge::BrowserCommand::SetPreference { key: _, value: _ } => {}
+                    }
+                } else {
+                    eprintln!("BRIDGE_REJECTED untrusted_origin={:?}", request.uri());
+                }
+                return;
+            }
             if message.get("kind").and_then(serde_json::Value::as_str) != Some("open-new-tab") {
                 return;
             }
@@ -2033,6 +2076,13 @@ fn with_active(browser: &Rc<RefCell<Browser>>, action: impl FnOnce(&Tab)) {
         if let Some(tab) = app.tabs.iter().find(|tab| tab.id == id) {
             action(tab);
         }
+    }
+}
+
+fn with_tab(browser: &Rc<RefCell<Browser>>, id: u64, action: impl FnOnce(&Tab)) {
+    let app = browser.borrow();
+    if let Some(tab) = app.tabs.iter().find(|tab| tab.id == id) {
+        action(tab);
     }
 }
 fn navigate_from_address(browser: &Rc<RefCell<Browser>>) {
