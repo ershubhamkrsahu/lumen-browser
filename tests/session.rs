@@ -1,6 +1,6 @@
 use lumen_browser::{
     choose_lru_victim, decode_data, decode_session, encode_session, save_data_atomic, Bookmark,
-    DiscardEligibility, PersistentData, SessionState, TabResidency, TabState,
+    ClosedTabEntry, DiscardEligibility, PersistentData, SessionState, TabResidency, TabState,
 };
 
 #[test]
@@ -38,6 +38,12 @@ fn profile_data_round_trip_preserves_bookmarks_and_history() {
         url: "https://example.com".into(),
         visited_at: 1,
     });
+    data.recently_closed.push(ClosedTabEntry {
+        title: "Research notes".into(),
+        url: "https://example.com/notes".into(),
+        pinned: true,
+        group: Some("Research".into()),
+    });
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("state.json");
     save_data_atomic(&path, &data).unwrap();
@@ -45,6 +51,23 @@ fn profile_data_round_trip_preserves_bookmarks_and_history() {
         decode_data(&std::fs::read_to_string(path).unwrap()).unwrap(),
         data
     );
+}
+
+#[test]
+fn old_profile_data_defaults_recently_closed_and_closed_entries_omit_page_state() {
+    let old = r#"{"session":{"active":0,"tabs":[{"id":1,"title":"A","url":"https://example.com","scroll_y":0,"form_state":"","residency":"Live","last_used":0}],"next_id":2},"bookmarks":[],"history":[]}"#;
+    let mut data = decode_data(old).unwrap();
+    assert!(data.recently_closed.is_empty());
+    data.recently_closed.push(ClosedTabEntry {
+        title: "A".into(),
+        url: "https://example.com".into(),
+        pinned: false,
+        group: None,
+    });
+    let encoded = serde_json::to_value(data).unwrap();
+    let closed = &encoded["recently_closed"][0];
+    assert!(closed.get("form_state").is_none());
+    assert!(closed.get("scroll_y").is_none());
 }
 
 #[test]

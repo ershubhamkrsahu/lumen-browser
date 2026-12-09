@@ -3,7 +3,8 @@ use gtk::prelude::*;
 mod bridge;
 use lumen_browser::{
     assign_tab_group, choose_lru_victim, normalize_address, save_data_atomic, Bookmark,
-    HistoryEntry, PersistentData, Preferences, SessionState, TabResidency, TabState,
+    ClosedTabEntry, HistoryEntry, PersistentData, Preferences, SessionState, TabResidency,
+    TabState,
 };
 use std::{
     borrow::Cow,
@@ -51,7 +52,7 @@ struct Browser {
     https_check_stage: u8,
     bookmarks: Vec<Bookmark>,
     history: Vec<HistoryEntry>,
-    closed_tabs: Vec<TabState>,
+    closed_tabs: Vec<ClosedTabEntry>,
     search_provider: String,
     private_mode: bool,
     protection_enabled: bool,
@@ -307,7 +308,7 @@ fn main() -> wry::Result<()> {
         https_check_stage: 0,
         bookmarks: data.bookmarks,
         history: data.history,
-        closed_tabs: Vec::new(),
+        closed_tabs: data.recently_closed,
         search_provider: data.search_provider,
         private_mode: std::env::var_os("LUMEN_PRIVATE").is_some(),
         protection_enabled: true,
@@ -918,6 +919,7 @@ fn show_main_menu(browser: &Rc<RefCell<Browser>>, _anchor: &gtk::Button) {
     let downloads = gtk::MenuItem::with_label("Downloads");
     let close = gtk::MenuItem::with_label("Close tab  Ctrl+W");
     let reopen = gtk::MenuItem::with_label("Reopen closed tab  Ctrl+Shift+T");
+    reopen.set_sensitive(!browser.borrow().closed_tabs.is_empty());
     for item in [
         &bookmarks,
         &history,
@@ -1323,12 +1325,33 @@ fn toggle_bookmark(browser: &Rc<RefCell<Browser>>) {
 }
 
 fn reopen_closed_tab(browser: &Rc<RefCell<Browser>>) {
-    let Some(state) = browser.borrow_mut().closed_tabs.pop() else {
+    let Some(closed) = browser.borrow_mut().closed_tabs.pop() else {
         browser.borrow().status.set_text("No closed tab to reopen");
         return;
     };
-    let url = state.url.clone();
+    let url = closed.url.clone();
     add_tab(browser, url);
+    {
+        let mut app = browser.borrow_mut();
+        let id = app.active_id;
+        let restored_state = app
+            .tabs
+            .iter_mut()
+            .find(|tab| Some(tab.id) == id)
+            .map(|tab| {
+                tab.state.title = closed.title;
+                tab.state.pinned = closed.pinned;
+                tab.state.group = closed.group;
+                (tab.id, tab.state.clone())
+            });
+        if let Some((id, state)) = restored_state {
+            if let Some(saved) = app.session.tabs.iter_mut().find(|saved| saved.id == id) {
+                *saved = state;
+            }
+        }
+        persist_session(&app);
+    }
+    notify_shell(browser);
     browser.borrow().status.set_text("Reopened closed tab");
 }
 
@@ -2792,6 +2815,7 @@ fn shell_state(browser: &Browser) -> serde_json::Value {
             "done": download.status == "complete", "status": download.status,
             "error": download.error
         })).collect::<Vec<_>>(),
+        "recentlyClosedCount": browser.closed_tabs.len(),
         "engine":{"trackerCount":null,"sandbox":true,"memoryMiB":null}
     })
 }
@@ -3764,7 +3788,12 @@ fn close_tab(browser: &Rc<RefCell<Browser>>, id: u64) {
     let was_active = app.active_id == Some(id);
     let closed = app.tabs.remove(index);
     app.find_connected.remove(&id);
-    app.closed_tabs.push(closed.state.clone());
+    app.closed_tabs.push(ClosedTabEntry {
+        title: closed.state.title.clone(),
+        url: closed.state.url.clone(),
+        pinned: closed.state.pinned,
+        group: closed.state.group.clone(),
+    });
     if app.closed_tabs.len() > 20 {
         app.closed_tabs.remove(0);
     }
@@ -3895,6 +3924,7 @@ fn persist_session(browser: &Browser) {
         history: browser.history.clone(),
         search_provider: browser.search_provider.clone(),
         preferences: browser.preferences.clone(),
+        recently_closed: browser.closed_tabs.clone(),
     };
     let _ = save_data_atomic(&path, &data);
 }

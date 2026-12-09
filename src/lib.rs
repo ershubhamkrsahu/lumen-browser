@@ -98,6 +98,8 @@ pub struct PersistentData {
     pub search_provider: String,
     #[serde(default)]
     pub preferences: Preferences,
+    #[serde(default)]
+    pub recently_closed: Vec<ClosedTabEntry>,
 }
 
 fn default_search_provider() -> String {
@@ -112,8 +114,19 @@ impl PersistentData {
             history: Vec::new(),
             search_provider: default_search_provider(),
             preferences: Preferences::default(),
+            recently_closed: Vec::new(),
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ClosedTabEntry {
+    pub title: String,
+    pub url: String,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub group: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

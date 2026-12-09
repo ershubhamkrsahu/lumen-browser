@@ -37,6 +37,7 @@ export interface BrowserState {
   sidebarSide: 'left' | 'right';
   density: 'compact' | 'comfortable';
   settingsOpen: boolean;
+  recentlyClosedCount?: number;
   downloads: Download[];
   engine: { trackerCount: number | null; sandbox: boolean; memoryMiB: number | null };
 }
