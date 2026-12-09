@@ -13,7 +13,7 @@ use tao::{
     platform::unix::WindowExtUnix,
     window::WindowBuilder,
 };
-use wry::{WebView, WebViewBuilder, WebViewBuilderExtUnix};
+use wry::{WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
 
 struct Tab {
     id: u64,
@@ -28,7 +28,7 @@ struct Browser {
     active_id: Option<u64>,
     next_id: u64,
     tab_bar: gtk::Box,
-    content: gtk::Fixed,
+    content: gtk::Box,
     address: gtk::Entry,
     status: gtk::Label,
     auto_reclaim_limit: Option<usize>,
@@ -37,8 +37,19 @@ struct Browser {
 
 fn main() -> wry::Result<()> {
     let event_loop = EventLoop::new();
+    let window_size = std::env::var("LUMEN_WINDOW_SIZE")
+        .ok()
+        .and_then(|value| {
+            let (width, height) = value.split_once('x')?;
+            Some(tao::dpi::LogicalSize::new(
+                width.parse::<f64>().ok()?,
+                height.parse::<f64>().ok()?,
+            ))
+        })
+        .unwrap_or_else(|| tao::dpi::LogicalSize::new(1100.0, 760.0));
     let window = WindowBuilder::new()
         .with_title("Lumen Browser")
+        .with_inner_size(window_size)
         .build(&event_loop)
         .expect("create browser window");
     let root = window.default_vbox().expect("Tao GTK root container");
@@ -71,7 +82,7 @@ fn main() -> wry::Result<()> {
     chrome.pack_start(&tab_bar, false, false, 0);
     chrome.pack_start(&status, false, false, 0);
     root.pack_start(&chrome, false, false, 0);
-    let content = gtk::Fixed::new();
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     content.set_vexpand(true);
     content.set_hexpand(true);
     root.pack_start(&content, true, true, 0);
@@ -129,6 +140,14 @@ fn main() -> wry::Result<()> {
     if std::env::var("LUMEN_ACCEPTANCE").as_deref() == Ok("live-state") {
         start_live_state_acceptance(Rc::clone(&browser));
     }
+    if std::env::var("LUMEN_VIEWPORT_CHECK").is_ok() {
+        start_viewport_check(Rc::clone(&browser));
+        let app = Rc::clone(&browser);
+        window.gtk_window().connect_size_allocate(move |_, _| {
+            let app = Rc::clone(&app);
+            gtk::glib::idle_add_local_once(move || report_active_viewport(&app, "resize"));
+        });
+    }
     if let Ok(mode) = std::env::var("LUMEN_BENCHMARK") {
         start_ten_tab_benchmark(
             Rc::clone(&browser),
@@ -146,6 +165,35 @@ fn main() -> wry::Result<()> {
         } = event
         {
             *control_flow = ControlFlow::Exit;
+        }
+    });
+}
+
+fn start_viewport_check(browser: Rc<RefCell<Browser>>) {
+    gtk::glib::timeout_add_local_once(Duration::from_millis(1500), move || {
+        report_active_viewport(&browser, "launch");
+    });
+}
+
+fn report_active_viewport(browser: &Rc<RefCell<Browser>>, reason: &'static str) {
+    with_active(browser, |tab| {
+        if let Some(view) = tab.view.as_ref() {
+            let allocation = view.webview().allocation();
+            let content_allocation = browser.borrow().content.allocation();
+            let _ = view.evaluate_script_with_callback(
+                "JSON.stringify({width:window.innerWidth,height:window.innerHeight})",
+                move |result| {
+                    eprintln!(
+                        "VIEWPORT_CHECK reason={} content={}x{} webview={}x{} page={}",
+                        reason,
+                        content_allocation.width(),
+                        content_allocation.height(),
+                        allocation.width(),
+                        allocation.height(),
+                        result
+                    );
+                },
+            );
         }
     });
 }
@@ -518,6 +566,12 @@ fn switch_tab(browser: &Rc<RefCell<Browser>>, id: u64) {
     }
     persist_session(&app);
     drop(app);
+    if std::env::var_os("LUMEN_VIEWPORT_CHECK").is_some() {
+        let app = Rc::clone(browser);
+        gtk::glib::timeout_add_local_once(Duration::from_millis(250), move || {
+            report_active_viewport(&app, "tab-activation");
+        });
+    }
     maybe_auto_reclaim(browser);
 }
 
@@ -544,7 +598,7 @@ fn maybe_auto_reclaim(browser: &Rc<RefCell<Browser>>) {
     }
 }
 
-fn build_view(browser: &Rc<RefCell<Browser>>, id: u64, url: &str, content: &gtk::Fixed) -> WebView {
+fn build_view(browser: &Rc<RefCell<Browser>>, id: u64, url: &str, content: &gtk::Box) -> WebView {
     let app_for_page = Rc::clone(browser);
     let app_for_title = Rc::clone(browser);
     let app_for_nav = Rc::clone(browser);
