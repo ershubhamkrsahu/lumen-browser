@@ -34,3 +34,20 @@ The ten-tab benchmark uses `fixtures/workload-01.html` through `workload-10.html
 ## Security boundary
 
 The current Wry/WebKitGTK prototype is not approved for general browsing: WebKitGTK's process/sandbox/site-isolation properties must be verified for the exact distro build. No certificate override, `--no-sandbox`, or single-process shortcut is used. See `docs/adr-0001-engine.md`.
+
+## Restricted HTTPS preview
+
+Local fixtures remain the default. The disposable preview enables only HTTPS
+and localhost HTTP, forces the WebKitGTK sandbox, denies permissions, rejects
+invalid TLS, blocks new-window requests, and prevents a remote page from
+navigating to a local fixture. Use a disposable state directory:
+
+```sh
+state_dir=$(mktemp -d /tmp/lumen-preview-state-XXXXXX)
+XDG_STATE_HOME="$state_dir" LUMEN_PREVIEW=1 LUMEN_ENABLE_NETWORK=1 \
+  ./scripts/env.sh target/release/lumen-browser
+```
+
+The verified scripted check is reproducible with `LUMEN_HTTPS_CHECK=1`; it
+loads `https://example.com`, follows its IANA link, goes Back, and Reloads.
+Content blocking and broad site compatibility are not provided by this preview.

@@ -13,7 +13,8 @@ use tao::{
     platform::unix::WindowExtUnix,
     window::WindowBuilder,
 };
-use wry::{WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
+use webkit2gtk::{PermissionRequestExt, WebContextExt, WebViewExt};
+use wry::{NewWindowResponse, WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
 
 struct Tab {
     id: u64,
@@ -33,9 +34,12 @@ struct Browser {
     status: gtk::Label,
     auto_reclaim_limit: Option<usize>,
     usage_counter: u64,
+    https_check_stage: u8,
 }
 
 fn main() -> wry::Result<()> {
+    std::env::set_var("WEBKIT_FORCE_SANDBOX", "1");
+    gtk::init().expect("initialize GTK before configuring WebKit");
     let event_loop = EventLoop::new();
     let window_size = std::env::var("LUMEN_WINDOW_SIZE")
         .ok()
@@ -113,6 +117,7 @@ fn main() -> wry::Result<()> {
             .ok()
             .and_then(|value| value.parse().ok()),
         usage_counter: 0,
+        https_check_stage: 0,
     }));
     add_tab(&browser, active_url);
     for state in restored_background {
@@ -148,6 +153,9 @@ fn main() -> wry::Result<()> {
             gtk::glib::idle_add_local_once(move || report_active_viewport(&app, "resize"));
         });
     }
+    if std::env::var("LUMEN_HTTPS_CHECK").as_deref() == Ok("1") {
+        start_https_check(Rc::clone(&browser));
+    }
     if let Ok(mode) = std::env::var("LUMEN_BENCHMARK") {
         start_ten_tab_benchmark(
             Rc::clone(&browser),
@@ -166,6 +174,16 @@ fn main() -> wry::Result<()> {
         {
             *control_flow = ControlFlow::Exit;
         }
+    });
+}
+
+fn start_https_check(browser: Rc<RefCell<Browser>>) {
+    gtk::glib::timeout_add_local_once(Duration::from_millis(1200), move || {
+        browser.borrow_mut().https_check_stage = 1;
+        let target =
+            std::env::var("LUMEN_HTTPS_URL").unwrap_or_else(|_| "https://example.com".to_string());
+        browser.borrow().address.set_text(&target);
+        navigate_from_address(&browser);
     });
 }
 
@@ -669,12 +687,35 @@ fn build_view(browser: &Rc<RefCell<Browser>>, id: u64, url: &str, content: &gtk:
     let app_for_page = Rc::clone(browser);
     let app_for_title = Rc::clone(browser);
     let app_for_nav = Rc::clone(browser);
-    WebViewBuilder::new()
-        .with_url(url)
+    let view = WebViewBuilder::new()
         .with_focused(false)
         .with_on_page_load_handler(move |event, loaded_url| {
             if let wry::PageLoadEvent::Finished = event {
                 let mut app = app_for_page.borrow_mut();
+                let mut https_action = 0_u8;
+                if app.https_check_stage > 0 && loaded_url.starts_with("https://") {
+                    eprintln!("HTTPS_LOAD url={loaded_url}");
+                    https_action = match app.https_check_stage {
+                        1 => {
+                            app.https_check_stage = 2;
+                            1
+                        }
+                        2 => {
+                            app.https_check_stage = 3;
+                            2
+                        }
+                        3 => {
+                            app.https_check_stage = 4;
+                            3
+                        }
+                        4 => {
+                            app.https_check_stage = 5;
+                            eprintln!("HTTPS_CHECK complete back_reload=true");
+                            0
+                        }
+                        _ => 0,
+                    };
+                }
                 if let Some(tab) = app.tabs.iter_mut().find(|tab| tab.id == id) {
                     tab.state.url = loaded_url.clone();
                     tab.state.residency = TabResidency::Live;
@@ -686,7 +727,34 @@ fn build_view(browser: &Rc<RefCell<Browser>>, id: u64, url: &str, content: &gtk:
                 persist_session(&app);
                 if app.active_id == Some(id) {
                     app.address.set_text(&loaded_url);
-                    app.status.set_text("Loaded controlled fixture");
+                    app.status.set_text(if loaded_url.starts_with("https://") {
+                        "Loaded HTTPS preview"
+                    } else {
+                        "Loaded controlled fixture"
+                    });
+                }
+                if https_action != 0 {
+                    if let Some(view) = app
+                        .tabs
+                        .iter()
+                        .find(|tab| tab.id == id)
+                        .and_then(|tab| tab.view.as_ref())
+                    {
+                        match https_action {
+                            1 => {
+                                let _ = view.evaluate_script(
+                                    "(() => { const a=document.querySelector('a[href]'); if (a) a.click(); })()",
+                                );
+                            }
+                            2 => {
+                                let _ = view.evaluate_script("history.back();");
+                            }
+                            3 => {
+                                let _ = view.reload();
+                            }
+                            _ => {}
+                        }
+                    }
                 }
             }
         })
@@ -696,14 +764,32 @@ fn build_view(browser: &Rc<RefCell<Browser>>, id: u64, url: &str, content: &gtk:
                 tab.state.title = title.clone();
                 tab.tab_button.set_label(&format!("{}  ×", title));
             }
+            if title.starts_with("ORIGIN_") {
+                eprintln!("SECURITY_{title}");
+            }
             if let Some(tab) = app.session.tabs.iter_mut().find(|tab| tab.id == id) {
                 tab.title = title;
             }
             persist_session(&app);
         })
         .with_navigation_handler(move |candidate| {
-            let allowed = allowed_navigation(&candidate);
+            if std::env::var_os("LUMEN_PREVIEW").is_some() {
+                eprintln!("NAVIGATION_REQUEST url={candidate}");
+            }
+            let from_remote = {
+                let app = app_for_nav.borrow();
+                app.active_id
+                    .and_then(|active| app.tabs.iter().find(|tab| tab.id == active))
+                    .map(|tab| {
+                        tab.state.url.starts_with("http://")
+                            || tab.state.url.starts_with("https://")
+                    })
+                    .unwrap_or(false)
+            };
+            let allowed = allowed_navigation(&candidate)
+                && !(from_remote && candidate.starts_with("file://"));
             if !allowed {
+                eprintln!("NAVIGATION_DENIED url={candidate}");
                 app_for_nav
                     .borrow()
                     .status
@@ -711,8 +797,29 @@ fn build_view(browser: &Rc<RefCell<Browser>>, id: u64, url: &str, content: &gtk:
             }
             allowed
         })
+        .with_new_window_req_handler(|candidate, _| {
+            eprintln!("NEW_WINDOW_DENIED url={candidate}");
+            NewWindowResponse::Deny
+        })
         .build_gtk(content)
-        .expect("create WebKitGTK tab view")
+        .expect("create WebKitGTK tab view");
+    let native = view.webview();
+    native.connect_permission_request(|_, request| {
+        request.deny();
+        eprintln!("PERMISSION_DENIED");
+        true
+    });
+    native.connect_load_failed_with_tls_errors(|_, uri, _, errors| {
+        eprintln!("TLS_REJECTED uri={uri} errors={errors:?}");
+        false
+    });
+    if std::env::var_os("LUMEN_PREVIEW").is_some() {
+        if let Some(context) = native.context() {
+            eprintln!("WEBKIT_SANDBOX enabled={}", context.is_sandbox_enabled());
+        }
+    }
+    let _ = view.load_url(url);
+    view
 }
 
 fn discard_oldest_background(browser: &Rc<RefCell<Browser>>) {
@@ -795,8 +902,13 @@ fn allowed_navigation(url: &str) -> bool {
             .zip(std::fs::canonicalize(fixture_root).ok())
             .is_some_and(|(candidate, root)| candidate.starts_with(root));
     }
-    (url.starts_with("https://") || url.starts_with("http://"))
-        && std::env::var_os("LUMEN_ENABLE_NETWORK").is_some()
+    if url.starts_with("https://") {
+        return std::env::var("LUMEN_PREVIEW").as_deref() == Ok("1")
+            && std::env::var("LUMEN_ENABLE_NETWORK").is_ok();
+    }
+    (url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost"))
+        && std::env::var("LUMEN_PREVIEW").as_deref() == Ok("1")
+        && std::env::var("LUMEN_ENABLE_NETWORK").is_ok()
 }
 fn fixture_url(name: &str) -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

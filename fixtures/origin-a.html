@@ -1,0 +1,12 @@
+<!doctype html><meta charset="utf-8"><title>Origin pending</title>
+<iframe id="other" src="http://127.0.0.1:8766/origin-b.html"></iframe>
+<script>
+other.onload = () => {
+  try {
+    other.contentWindow.localStorage.getItem('secret');
+    document.title = 'ORIGIN_ISOLATION_FAILED';
+  } catch (_) {
+    document.title = 'ORIGIN_ISOLATED';
+  }
+};
+</script>

@@ -11,4 +11,4 @@ Pinned comparison: Helium 0.22.7.1 / Chromium 158.0.8127.107.
 | Privacy defaults | Verify third-party storage/cookie and permission defaults | pending | — |
 | Content blocking | Verify known tracker fixture is blocked | unsupported in first slice | — |
 | Inactive tab reclamation | Compare ordinary background versus forced discarded tab | partial: explicit discard saved 31.496 MiB median but added 306.895 ms return-to-input latency; auto cap is opt-in and not matched for ten completed pages | `src/main.rs`, `artifacts/benchmark-results.json` |
-| Security | Invalid TLS, cross-origin fixture, denied permission, sandbox status | pending; general browsing is disabled until engine review | ADR-0001 |
+| Security | Invalid TLS, cross-origin fixture, denied permission, sandbox status | partial: sandbox, TLS rejection, permission denial, and cross-origin isolation verified in restricted preview; new-window runtime acceptance and content blocking remain pending | ADR-0001, `STATUS.md` |
