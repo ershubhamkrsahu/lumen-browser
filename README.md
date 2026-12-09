@@ -7,12 +7,13 @@ Lumen is a Rust Linux browser prototype investigating Helium-like tab behavior w
 Requires Rust stable, GTK/WebKit development libraries, and a Wayland or X11 session. The intended commands are:
 
 ```sh
-cargo build --release
-cargo run --release
-cargo test
+source "$HOME/.cargo/env"
+LUMEN_SYSROOT=/path/to/system-or-user-webkit-sysroot ./scripts/env.sh cargo build --release
+LUMEN_SYSROOT=/path/to/system-or-user-webkit-sysroot ./scripts/env.sh cargo run --release
+LUMEN_SYSROOT=/path/to/system-or-user-webkit-sysroot ./scripts/env.sh cargo test
 ```
 
-The current managed environment has neither Rust nor WebKitGTK installed, so these commands are recorded but not yet executable there.
+The managed host has Rust installed. Its WebKitGTK runtime was unpacked into a user-local sysroot for compilation, but runtime helper paths are absolute; a normal host should install the distro `webkit2gtk-4.1` package instead.
 
 ## Benchmark
 
