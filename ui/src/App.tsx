@@ -49,7 +49,7 @@ function SidebarChrome({ state, bridge }: { state: BrowserState; bridge: Browser
   return <div className={shellClass} style={{ '--accent': state.accent } as CSSProperties}>
     <div className="sidebar-heading"><span>{workspace}</span><button className="icon-button" aria-label="New tab" title="New tab" onClick={() => bridge.dispatch({ type: 'createTab' })}><Plus size={15} /></button><button className="icon-button" aria-label="Collapse sidebar" title="Collapse sidebar" onClick={() => bridge.dispatch({ type: 'setPreference', key: 'sidebarCollapsed', value: !state.sidebarCollapsed })}><PanelLeftClose size={15} /></button></div>
     <div className="tab-list">{tabs.map((tab) => <TabItem key={tab.id} tab={tab} onActivate={() => bridge.dispatch({ type: 'activateTab', id: tab.id })} onClose={() => bridge.dispatch({ type: 'closeTab', id: tab.id })} />)}</div>
-    {state.downloads.length > 0 && <button className="footer-action"><Download size={15} /><span>Downloads</span></button>}
+    {state.downloads.length > 0 && <button className="footer-action" onClick={() => bridge.dispatch({ type: 'openDownloads' })}><Download size={15} /><span>Downloads</span><b>{state.downloads.filter((item) => item.status === 'downloading').length || state.downloads.length}</b></button>}
   </div>;
 }
 

@@ -40,6 +40,27 @@ pub enum BrowserCommand {
     OpenSettings,
     OpenMenu,
     CloseSettings,
+    OpenDownloads,
+    CancelDownload {
+        #[serde(deserialize_with = "tab_id")]
+        id: u64,
+    },
+    RetryDownload {
+        #[serde(deserialize_with = "tab_id")]
+        id: u64,
+    },
+    DismissDownload {
+        #[serde(deserialize_with = "tab_id")]
+        id: u64,
+    },
+    OpenDownloadedFile {
+        #[serde(deserialize_with = "tab_id")]
+        id: u64,
+    },
+    ShowDownloadFolder {
+        #[serde(deserialize_with = "tab_id")]
+        id: u64,
+    },
     FocusPage,
     SetChromeFocus {
         focused: bool,

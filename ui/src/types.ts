@@ -16,7 +16,7 @@ export interface BrowserTab {
 }
 
 export interface Workspace { id: string; name: string; color: string; }
-export interface Download { id: string; name: string; progress?: number; bytes?: string; done?: boolean; }
+export interface Download { id: string; name: string; progress?: number | null; bytes?: string; done?: boolean; status?: 'downloading' | 'complete' | 'failed' | 'cancelled'; error?: string; }
 export interface BrowserState {
   tabs: BrowserTab[];
   workspaces: Workspace[];
@@ -53,6 +53,12 @@ export type BrowserCommand =
   | { type: 'openSettings' }
   | { type: 'openMenu' }
   | { type: 'closeSettings' }
+  | { type: 'openDownloads' }
+  | { type: 'cancelDownload'; id: string }
+  | { type: 'retryDownload'; id: string }
+  | { type: 'dismissDownload'; id: string }
+  | { type: 'openDownloadedFile'; id: string }
+  | { type: 'showDownloadFolder'; id: string }
   | { type: 'focusPage' }
   | { type: 'setChromeFocus'; focused: boolean }
   | { type: 'pointerTrace'; stage: string; detail: string }
