@@ -62,7 +62,28 @@ fi
 echo "PASS: gtk-launch Ctrl+L focused the trusted address field and selected its committed URL on the first startup attempt."
 if [[ -n "${LUMEN_ACCEPTANCE_SCREENSHOT:-}" ]]; then
   command -v grim >/dev/null || { echo "grim is required to capture the requested screenshot" >&2; exit 2; }
+  sleep 1
   geometry=$(hyprctl clients -j | jq -r --argjson pid "$pid" '.[] | select(.pid == $pid and .class == "lumen-browser") | "\(.at[0]),\(.at[1]) \(.size[0])x\(.size[1])"' | head -n1)
   mkdir -p "$(dirname "$LUMEN_ACCEPTANCE_SCREENSHOT")"
   grim -g "$geometry" "$LUMEN_ACCEPTANCE_SCREENSHOT"
 fi
+
+# wtype's text injection can collapse WebKitGTK's selection immediately after
+# Ctrl+L, so explicitly reselect once to verify that the focused field accepts
+# text and submits it. This extra Ctrl+A is only an injector workaround.
+fixture_url="file://$(realpath fixtures/page-b.html)"
+wtype -M ctrl -k a -m ctrl
+wtype -d 15 "$fixture_url"
+wtype -k Return
+state="$profile/.local/state/lumen-browser/lumen-browser-state.json"
+for _ in $(seq 1 100); do
+  if [[ -f "$state" ]] && jq -e --arg url "$fixture_url" '.session.tabs | any(.url == $url)' "$state" >/dev/null; then break; fi
+  if ! kill -0 "$pid" 2>/dev/null; then cat "$profile/launcher.log" >&2; echo "Lumen exited while submitting the address" >&2; exit 1; fi
+  sleep 0.1
+done
+if [[ ! -f "$state" ]] || ! jq -e --arg url "$fixture_url" '.session.tabs | any(.url == $url)' "$state" >/dev/null; then
+  cat "$profile/launcher.log" >&2
+  echo "the focused address field did not navigate to the typed controlled fixture" >&2
+  exit 1
+fi
+echo "PASS: address input accepted typed fixture text and navigated to page B (wtype used Ctrl+A as a selection workaround)."
