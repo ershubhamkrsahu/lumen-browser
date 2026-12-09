@@ -47,6 +47,7 @@ export type BrowserCommand =
   | { type: 'stop'; id: string }
   | { type: 'toggleDevTools' }
   | { type: 'openSettings' }
+  | { type: 'openMenu' }
   | { type: 'closeSettings' }
   | { type: 'setPreference'; key: string; value: string | number | boolean };
 

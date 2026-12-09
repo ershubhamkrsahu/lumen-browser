@@ -1887,6 +1887,32 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
         }),
         bridge::BrowserCommand::ToggleDevTools => {}
         bridge::BrowserCommand::OpenSettings => show_react_settings(browser),
+        bridge::BrowserCommand::OpenMenu => {
+            let views = browser.borrow().shell_views.clone();
+            if let Some(views) = views {
+                let views = views.borrow();
+                if let Some(toolbar) = views.first() {
+                    let widget = toolbar.webview();
+                    let popup = gtk::Popover::new(Some(&widget));
+                    popup.set_pointing_to(&gtk::gdk::Rectangle::new(widget.allocated_width() - 40, 40, 28, 16));
+                    let items = gtk::Box::new(gtk::Orientation::Vertical, 4);
+                    for (label, privacy) in [("Settings", false), ("Privacy & Security", true)] {
+                        let button = gtk::Button::with_label(label);
+                        let app = Rc::clone(browser);
+                        let pop = popup.clone();
+                        button.connect_clicked(move |_| {
+                            pop.popdown();
+                            if privacy { show_privacy(&app); } else { show_react_settings(&app); }
+                            notify_shell(&app);
+                        });
+                        items.pack_start(&button, false, false, 0);
+                    }
+                    popup.add(&items);
+                    popup.show_all();
+                    popup.popup();
+                }
+            }
+        },
         bridge::BrowserCommand::CloseSettings => close_react_settings(browser),
         bridge::BrowserCommand::SetPreference { key, value } => {
             let changed = {
@@ -1934,6 +1960,17 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
                 changed
             };
             if changed {
+                let app = browser.borrow();
+                if let Some(views) = &app.shell_views {
+                    if let Some(sidebar) = views.borrow().get(1) {
+                        if let Some(host) = sidebar.webview().parent() {
+                            host.set_size_request(if app.preferences.sidebar_collapsed { 52 } else { 240 }, -1);
+                            if let Some(body) = host.parent().and_then(|p| p.downcast::<gtk::Box>().ok()) {
+                                body.reorder_child(&host, if app.preferences.sidebar_side == "right" { 1 } else { 0 });
+                            }
+                        }
+                    }
+                }
                 eprintln!("PREFERENCE_CHANGED");
             }
         }
@@ -1948,7 +1985,7 @@ fn shell_state(browser: &Browser) -> serde_json::Value {
             "loading": browser.status.text().contains("Loading")
         })).collect::<Vec<_>>(),
         "workspaces": [{"id":"default","name":"Research","color":"#6366F1"}],
-        "activeWorkspaceId":"default", "canBack":false, "canForward":false,
+        "activeWorkspaceId":"default", "canBack":browser.tabs.iter().find(|t| Some(t.id)==browser.active_id).and_then(|t| t.view.as_ref()).is_some_and(|v| v.webview().can_go_back()), "canForward":browser.tabs.iter().find(|t| Some(t.id)==browser.active_id).and_then(|t| t.view.as_ref()).is_some_and(|v| v.webview().can_go_forward()),
         "isLoading": browser.status.text().contains("Loading"), "isPrivate": browser.private_mode,
         "sidebarCollapsed":browser.preferences.sidebar_collapsed,
         "layout":browser.preferences.layout,
@@ -2079,7 +2116,7 @@ fn build_view(browser: &Rc<RefCell<Browser>>, id: u64, url: &str, content: &gtk:
                             if let Some(view) = tab.view.as_ref() { let _ = view.evaluate_script("window.stop();"); }
                         }),
                         bridge::BrowserCommand::ToggleDevTools => {}
-                        bridge::BrowserCommand::OpenSettings | bridge::BrowserCommand::CloseSettings => {}
+                        bridge::BrowserCommand::OpenSettings | bridge::BrowserCommand::CloseSettings | bridge::BrowserCommand::OpenMenu => {}
                         bridge::BrowserCommand::SetPreference { key: _, value: _ } => {}
                     }
                 } else {

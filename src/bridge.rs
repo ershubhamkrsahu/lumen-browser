@@ -13,30 +13,43 @@ pub enum BrowserCommand {
         url: Option<String>,
     },
     CloseTab {
+        #[serde(deserialize_with = "tab_id")]
         id: u64,
     },
     ActivateTab {
+        #[serde(deserialize_with = "tab_id")]
         id: u64,
     },
     Reload {
+        #[serde(deserialize_with = "tab_id")]
         id: u64,
     },
     Back {
+        #[serde(deserialize_with = "tab_id")]
         id: u64,
     },
     Forward {
+        #[serde(deserialize_with = "tab_id")]
         id: u64,
     },
     Stop {
+        #[serde(deserialize_with = "tab_id")]
         id: u64,
     },
     ToggleDevTools,
     OpenSettings,
+    OpenMenu,
     CloseSettings,
     SetPreference {
         key: String,
         value: serde_json::Value,
     },
+}
+
+fn tab_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    value.as_u64().or_else(|| value.as_str()?.parse().ok())
+        .ok_or_else(|| serde::de::Error::custom("invalid tab ID"))
 }
 
 pub fn parse_trusted(body: &str, scheme: Option<&str>) -> Option<BrowserCommand> {
@@ -53,6 +66,15 @@ pub fn parse_trusted(body: &str, scheme: Option<&str>) -> Option<BrowserCommand>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accepts_react_string_ids_and_rejects_invalid_ids() {
+        for action in ["activateTab", "closeTab", "reload", "back", "forward", "stop"] {
+            let body = format!(r#"{{"kind":"browser-command","command":{{"type":"{action}","id":"42"}}}}"#);
+            assert!(parse_trusted(&body, Some("lumen-shell")).is_some());
+            assert!(parse_trusted(&body.replace("42", "invalid"), Some("lumen-shell")).is_none());
+        }
+    }
 
     #[test]
     fn rejects_page_origins() {
