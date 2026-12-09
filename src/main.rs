@@ -3,12 +3,16 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
+#[cfg(target_os = "linux")]
+use tao::platform::unix::WindowExtUnix;
 use tao::{
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoop},
     window::WindowBuilder,
 };
 use wry::WebViewBuilder;
+#[cfg(target_os = "linux")]
+use wry::WebViewBuilderExtUnix;
 
 const SHELL: &str = include_str!("../fixtures/shell.html");
 
@@ -20,7 +24,7 @@ fn main() -> wry::Result<()> {
         .unwrap();
     let session = Arc::new(Mutex::new(SessionState::new("lumen://fixture")));
     let session_for_ipc = Arc::clone(&session);
-    let _webview = WebViewBuilder::new()
+    let builder = WebViewBuilder::new()
         .with_html(SHELL)
         .with_initialization_script("window.LUMEN_CONTROLLED_FIXTURE = true;")
         .with_ipc_handler(move |request| {
@@ -48,8 +52,15 @@ fn main() -> wry::Result<()> {
             }
             let payload = encode_session(&session).unwrap_or_else(|_| "{}".into());
             let _ = payload;
-        })
-        .build(&window)?;
+        });
+    #[cfg(target_os = "linux")]
+    let _webview = builder.build_gtk(
+        window
+            .default_vbox()
+            .expect("Tao did not create its default GTK container"),
+    )?;
+    #[cfg(not(target_os = "linux"))]
+    let _webview = builder.build(&window)?;
     event_loop.run(move |event, _, control_flow| {
         *control_flow =
             ControlFlow::WaitUntil(std::time::Instant::now() + Duration::from_millis(50));
