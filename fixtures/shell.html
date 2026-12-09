@@ -5,6 +5,9 @@
 <script>
 const counterEl=document.getElementById('counter');
 const incrementButton=document.getElementById('increment');
+const backButton=document.getElementById('back');
+const forwardButton=document.getElementById('forward');
+const reloadButton=document.getElementById('reload');
 const goButton=document.getElementById('go');
 const newButton=document.getElementById('new');
 const addressInput=document.getElementById('address');
@@ -12,7 +15,13 @@ const statusEl=document.getElementById('status');
 let count=0;
 setInterval(()=>counterEl.textContent=++count,1000);
 incrementButton.addEventListener('click',()=>{count+=10; counterEl.textContent=count;});
-goButton.addEventListener('click',()=>{statusEl.textContent='Navigation is restricted to controlled fixtures in this milestone.';});
+const reportNavigation=(message)=>{statusEl.textContent=message;};
+backButton.addEventListener('click',()=>reportNavigation('Back is available only between controlled fixture pages in this milestone.'));
+forwardButton.addEventListener('click',()=>reportNavigation('Forward is available only between controlled fixture pages in this milestone.'));
+reloadButton.addEventListener('click',()=>{count=0; counterEl.textContent=count; reportNavigation('Controlled fixture reloaded.');});
+const go=()=>reportNavigation('Navigation is restricted to controlled fixtures in this milestone.');
+goButton.addEventListener('click',go);
+addressInput.addEventListener('keydown',event=>{if(event.key==='Enter') go();});
 newButton.addEventListener('click',()=>{if(window.ipc) window.ipc.postMessage('new-tab'); else statusEl.textContent='New-tab IPC is unavailable in this fixture run.';});
 window.addEventListener('keydown',event=>{if(event.ctrlKey&&event.key==='l') addressInput.focus();});
 </script>
