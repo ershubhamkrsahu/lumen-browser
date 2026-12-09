@@ -42,6 +42,11 @@ tabs; Ctrl+Tab and Ctrl+Shift+Tab cycle tabs; Ctrl+L focuses the address bar;
 Ctrl+R reloads; and Ctrl+D toggles a bookmark. Bookmarks and searchable history
 are available from the native toolbar and persist in the browsing profile.
 
+Settings is opened from the native toolbar. Its search field recognizes
+`zoom`, `camera`, `startup`, and `sleeping tabs`; zoom changes apply immediately
+and persist, while category rows identify controls still awaiting their engine
+or UI implementation.
+
 The managed host has Rust installed. Its WebKitGTK runtime was unpacked into a user-local sysroot for compilation, but runtime helper paths are absolute; a normal host should install the distro `webkit2gtk-4.1` package instead.
 
 ## Benchmark

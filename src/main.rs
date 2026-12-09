@@ -1,7 +1,7 @@
 use gtk::prelude::*;
 use lumen_browser::{
     choose_lru_victim, normalize_address, save_data_atomic, Bookmark, HistoryEntry, PersistentData,
-    SessionState, TabResidency, TabState,
+    Preferences, SessionState, TabResidency, TabState,
 };
 use std::{
     cell::RefCell,
@@ -51,6 +51,8 @@ struct Browser {
     private_mode: bool,
     protection_enabled: bool,
     protection_exceptions: Vec<String>,
+    preferences: Preferences,
+    settings_window: Option<gtk::Window>,
 }
 
 fn main() -> wry::Result<()> {
@@ -149,6 +151,8 @@ fn main() -> wry::Result<()> {
         private_mode: std::env::var_os("LUMEN_PRIVATE").is_some(),
         protection_enabled: true,
         protection_exceptions: Vec::new(),
+        preferences: data.preferences,
+        settings_window: None,
     }));
     add_tab(&browser, active_url);
     for state in restored_background {
@@ -875,16 +879,28 @@ fn show_history(browser: &Rc<RefCell<Browser>>) {
 }
 
 fn show_settings(browser: &Rc<RefCell<Browser>>) {
+    if let Some(existing) = browser.borrow().settings_window.clone() {
+        existing.present();
+        return;
+    }
     let window = gtk::Window::new(gtk::WindowType::Toplevel);
     window.set_title("Lumen Settings");
-    window.set_default_size(620, 180);
+    window.set_default_size(680, 520);
     let box_ = gtk::Box::new(gtk::Orientation::Vertical, 8);
     box_.set_margin_top(12);
     box_.set_margin_bottom(12);
     box_.set_margin_start(12);
     box_.set_margin_end(12);
-    box_.pack_start(
-        &gtk::Label::new(Some("Search provider URL (use {query}):")),
+    let search = gtk::SearchEntry::new();
+    search.set_placeholder_text(Some(
+        "Search settings: zoom, camera, startup, sleeping tabs…",
+    ));
+    box_.pack_start(&search, false, false, 0);
+    let mut searchable = Vec::<(gtk::Widget, String)>::new();
+
+    let provider_section = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    provider_section.pack_start(
+        &gtk::Label::new(Some("Search and address bar — provider URL (use {query})")),
         false,
         false,
         0,
@@ -920,12 +936,153 @@ fn show_settings(browser: &Rc<RefCell<Browser>>) {
         app.status.set_text("Search provider saved");
         window_for_save.close();
     });
-    box_.pack_start(&provider, false, false, 0);
-    box_.pack_start(&theme_label, false, false, 0);
-    box_.pack_start(&theme_buttons, false, false, 0);
-    box_.pack_start(&save, false, false, 0);
+    provider_section.pack_start(&provider, false, false, 0);
+    provider_section.pack_start(&save, false, false, 0);
+    provider_section.pack_start(&theme_label, false, false, 0);
+    provider_section.pack_start(&theme_buttons, false, false, 0);
+    box_.pack_start(&provider_section, false, false, 0);
+    searchable.push((
+        provider_section.clone().upcast(),
+        "search address provider suggestions".into(),
+    ));
+
+    let zoom_section = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    zoom_section.pack_start(
+        &gtk::Label::new(Some("Appearance and accessibility — default page zoom")),
+        false,
+        false,
+        0,
+    );
+    let zoom_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let zoom_value = gtk::Label::new(None);
+    let default_zoom = browser.borrow().preferences.default_zoom;
+    zoom_value.set_text(&format!("{:.0}%", default_zoom * 100.0));
+    let zoom_out = gtk::Button::with_label("−");
+    let zoom_in = gtk::Button::with_label("+");
+    let app = Rc::clone(browser);
+    let zoom_value_for_out = zoom_value.clone();
+    zoom_out.connect_clicked(move |_| {
+        change_default_zoom(&app, -0.1, &zoom_value_for_out);
+    });
+    let app = Rc::clone(browser);
+    let zoom_value_for_in = zoom_value.clone();
+    zoom_in.connect_clicked(move |_| {
+        change_default_zoom(&app, 0.1, &zoom_value_for_in);
+    });
+    let site_zoom = gtk::Button::with_label("Set current site override");
+    let app = Rc::clone(browser);
+    site_zoom.connect_clicked(move |_| set_current_site_zoom(&app));
+    zoom_row.pack_start(&zoom_out, false, false, 0);
+    zoom_row.pack_start(&zoom_value, false, false, 0);
+    zoom_row.pack_start(&zoom_in, false, false, 0);
+    zoom_row.pack_start(&site_zoom, false, false, 0);
+    zoom_section.pack_start(&zoom_row, false, false, 0);
+    box_.pack_start(&zoom_section, false, false, 0);
+    searchable.push((
+        zoom_section.clone().upcast(),
+        "appearance accessibility zoom minimum font size reduced motion".into(),
+    ));
+
+    for (title, keywords) in [
+        (
+            "General and startup",
+            "general startup home page new tab previous session",
+        ),
+        (
+            "Tabs and navigation",
+            "tabs navigation foreground background pinned groups",
+        ),
+        (
+            "Privacy and site data",
+            "privacy tracking protection cookies storage history clear",
+        ),
+        (
+            "Site permissions",
+            "camera microphone location notifications permissions",
+        ),
+        ("Downloads", "downloads destination progress cancellation"),
+        (
+            "Memory Saver",
+            "sleeping tabs memory saver reclaim active exception",
+        ),
+        (
+            "System and About",
+            "system about WebKitGTK sandbox DNS proxy updates",
+        ),
+    ] {
+        let section = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        let label = gtk::Label::new(Some(&format!(
+            "{title} — available controls are listed in the feature matrix"
+        )));
+        label.set_xalign(0.0);
+        section.pack_start(&label, false, false, 0);
+        box_.pack_start(&section, false, false, 0);
+        searchable.push((section.upcast(), keywords.into()));
+    }
+    let privacy = gtk::Button::with_label("Open Privacy & Security");
+    let app = Rc::clone(browser);
+    privacy.connect_clicked(move |_| show_privacy(&app));
+    box_.pack_start(&privacy, false, false, 0);
+    let about = gtk::Button::with_label("Open About");
+    about.connect_clicked(|_| show_about());
+    box_.pack_start(&about, false, false, 0);
+    let searchable_for_filter = searchable;
+    search.connect_search_changed(move |entry| {
+        let query = entry.text().to_ascii_lowercase();
+        for (widget, keywords) in &searchable_for_filter {
+            widget.set_visible(query.is_empty() || keywords.contains(&query));
+        }
+    });
+    browser.borrow_mut().settings_window = Some(window.clone());
+    let app = Rc::clone(browser);
+    window.connect_destroy(move |_| {
+        app.borrow_mut().settings_window = None;
+    });
     window.add(&box_);
     window.show_all();
+}
+
+fn change_default_zoom(browser: &Rc<RefCell<Browser>>, delta: f64, label: &gtk::Label) {
+    let mut app = browser.borrow_mut();
+    app.preferences.default_zoom = (app.preferences.default_zoom + delta).clamp(0.5, 3.0);
+    let value = app.preferences.default_zoom;
+    label.set_text(&format!("{:.0}%", value * 100.0));
+    if let Some(id) = app.active_id {
+        if let Some(tab) = app.tabs.iter().find(|tab| tab.id == id) {
+            if let Some(view) = tab.view.as_ref() {
+                view.webview().set_zoom_level(value);
+            }
+        }
+    }
+    app.status
+        .set_text("Default zoom applied immediately; saved to profile");
+    persist_session(&app);
+}
+
+fn set_current_site_zoom(browser: &Rc<RefCell<Browser>>) {
+    let mut app = browser.borrow_mut();
+    let Some(id) = app.active_id else { return };
+    let Some(site) = app
+        .tabs
+        .iter()
+        .find(|tab| tab.id == id)
+        .and_then(|tab| site_key(&tab.state.url))
+    else {
+        return;
+    };
+    let value = (app.preferences.default_zoom + 0.1).clamp(0.5, 3.0);
+    app.preferences.site_zoom.insert(site, value);
+    if let Some(view) = app
+        .tabs
+        .iter()
+        .find(|tab| tab.id == id)
+        .and_then(|tab| tab.view.as_ref())
+    {
+        view.webview().set_zoom_level(value);
+    }
+    app.status
+        .set_text("Current-site zoom override applied and saved");
+    persist_session(&app);
 }
 
 fn set_chrome_theme(dark: bool) {
@@ -1316,10 +1473,19 @@ fn switch_tab(browser: &Rc<RefCell<Browser>>, id: u64) {
         .find(|tab| tab.id == id)
         .map(|tab| tab.state.url.clone())
         .unwrap_or_default();
+    let active_zoom = app
+        .preferences
+        .site_zoom
+        .get(&site_key(&active_url).unwrap_or_default())
+        .copied()
+        .unwrap_or(app.preferences.default_zoom);
     for tab in &app.tabs {
         let active = tab.id == id;
         if let Some(view) = tab.view.as_ref() {
             let _ = view.set_visible(active);
+            if active {
+                view.webview().set_zoom_level(active_zoom);
+            }
         }
         tab.tab_button.set_sensitive(!active);
     }
@@ -1365,6 +1531,13 @@ fn maybe_auto_reclaim(browser: &Rc<RefCell<Browser>>) {
     if let Some(id) = victim {
         discard_tab(browser, id, "Automatically reclaimed inactive tab");
     }
+}
+
+fn zoom_for_url(browser: &Rc<RefCell<Browser>>, url: &str) -> f64 {
+    let app = browser.borrow();
+    site_key(url)
+        .and_then(|site| app.preferences.site_zoom.get(&site).copied())
+        .unwrap_or(app.preferences.default_zoom)
 }
 
 fn build_view(browser: &Rc<RefCell<Browser>>, id: u64, url: &str, content: &gtk::Box) -> WebView {
@@ -1553,6 +1726,7 @@ fn build_view(browser: &Rc<RefCell<Browser>>, id: u64, url: &str, content: &gtk:
         .build_gtk(content)
         .expect("create WebKitGTK tab view");
     let native = view.webview();
+    native.set_zoom_level(zoom_for_url(browser, url));
     native.connect_permission_request(|_, request| {
         request.deny();
         eprintln!("PERMISSION_DENIED");
@@ -1801,6 +1975,7 @@ fn persist_session(browser: &Browser) {
         bookmarks: browser.bookmarks.clone(),
         history: browser.history.clone(),
         search_provider: browser.search_provider.clone(),
+        preferences: browser.preferences.clone(),
     };
     let _ = save_data_atomic(&path, &data);
 }

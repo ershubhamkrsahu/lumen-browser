@@ -1,6 +1,28 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 pub const DEFAULT_SEARCH_PROVIDER: &str = "https://duckduckgo.com/?q={query}";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Preferences {
+    #[serde(default = "default_zoom")]
+    pub default_zoom: f64,
+    #[serde(default)]
+    pub site_zoom: BTreeMap<String, f64>,
+}
+
+fn default_zoom() -> f64 {
+    1.0
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            default_zoom: default_zoom(),
+            site_zoom: BTreeMap::new(),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Bookmark {
@@ -16,7 +38,7 @@ pub struct HistoryEntry {
     pub visited_at: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PersistentData {
     pub session: SessionState,
     #[serde(default)]
@@ -25,6 +47,8 @@ pub struct PersistentData {
     pub history: Vec<HistoryEntry>,
     #[serde(default = "default_search_provider")]
     pub search_provider: String,
+    #[serde(default)]
+    pub preferences: Preferences,
 }
 
 fn default_search_provider() -> String {
@@ -38,6 +62,7 @@ impl PersistentData {
             bookmarks: Vec::new(),
             history: Vec::new(),
             search_provider: default_search_provider(),
+            preferences: Preferences::default(),
         }
     }
 }
