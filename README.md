@@ -120,3 +120,21 @@ XDG_STATE_HOME="$state_dir" LUMEN_PREVIEW=1 LUMEN_ENABLE_NETWORK=1 \
 The verified scripted check is reproducible with `LUMEN_HTTPS_CHECK=1`; it
 loads `https://example.com`, follows its IANA link, goes Back, and Reloads.
 Content blocking and broad site compatibility are not provided by this preview.
+
+## React shell preview
+
+The independently runnable React/TypeScript chrome is under `ui/`. It uses a
+mock backend by default, so it never touches the real browser profile:
+
+```sh
+cd ui
+bun install
+bun run dev -- --host 127.0.0.1
+```
+
+Use `bun run build` for the offline static bundle. The typed `BrowserBridge`
+interface is in `ui/src/types.ts`; `MockBridge` powers the standalone shell and
+`RustBridge` uses Wry IPC only from the trusted `lumen-shell:` origin. The Rust
+host validates that origin and command schema in `src/bridge.rs`; ordinary page
+IPC is rejected. Native GTK remains the default launcher until the React shell
+has completed the WebKit allocation and native viewport integration checkpoint.

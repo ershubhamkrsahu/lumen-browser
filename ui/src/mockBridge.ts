@@ -1,0 +1,48 @@
+import type { BrowserBridge, BrowserCommand, BrowserState } from './types';
+
+const seed: BrowserState = {
+  tabs: [
+    { id: 'github', title: 'GitHub', host: 'github.com', url: 'https://github.com', workspaceId: 'research', pinned: true },
+    { id: 'mail', title: 'Mail — Inbox', host: 'mail.example', url: 'https://mail.example/inbox', workspaceId: 'research', status: 'audio' },
+    { id: 'docs', title: 'Rust ownership — Docs', host: 'docs.rs', url: 'https://docs.rs', workspaceId: 'research', active: true },
+    { id: 'local', title: 'Localhost', host: 'localhost', url: 'http://localhost:3000', workspaceId: 'work', status: 'unread' },
+    { id: 'notes', title: 'Research notes', host: 'notes.local', url: 'lumen://notes', workspaceId: 'work', status: 'sleeping', memoryMiB: 84 },
+    { id: 'rust', title: 'The Rust Book', host: 'doc.rust-lang.org', url: 'https://doc.rust-lang.org/book', workspaceId: 'research' },
+  ],
+  workspaces: [{ id: 'research', name: 'Research', color: '#6366F1' }, { id: 'work', name: 'Work', color: '#22C55E' }],
+  activeWorkspaceId: 'research', canBack: true, canForward: false, isLoading: false, isPrivate: false,
+  sidebarCollapsed: false, layout: 'vertical', theme: 'dark', accent: '#6366F1', sidebarSide: 'left',
+  downloads: [{ id: '1', name: 'rust-book.pdf', progress: 0.72, bytes: '2.1 / 2.9 MB' }],
+  engine: { trackerCount: 12, sandbox: true, memoryMiB: 261 },
+};
+
+export class MockBridge implements BrowserBridge {
+  private state = structuredClone(seed);
+  private listeners = new Set<(state: BrowserState) => void>();
+  async getState() { return structuredClone(this.state); }
+  subscribe(listener: (state: BrowserState) => void) { this.listeners.add(listener); return () => this.listeners.delete(listener); }
+  async dispatch(command: BrowserCommand) {
+    const active = this.state.tabs.find((tab) => tab.active);
+    switch (command.type) {
+      case 'activateTab': this.state.tabs = this.state.tabs.map((tab) => ({ ...tab, active: tab.id === command.id })); break;
+      case 'closeTab': {
+        if (this.state.tabs.length > 1) this.state.tabs = this.state.tabs.filter((tab) => tab.id !== command.id);
+        if (!this.state.tabs.some((tab) => tab.active)) this.state.tabs[0].active = true;
+        break;
+      }
+      case 'createTab': {
+        const id = `tab-${Date.now()}`; this.state.tabs = this.state.tabs.map((tab) => ({ ...tab, active: false }));
+        this.state.tabs.push({ id, title: 'New tab', host: 'duckduckgo.com', url: command.url ?? 'https://duckduckgo.com', workspaceId: this.state.activeWorkspaceId, active: true }); break;
+      }
+      case 'navigate': if (active) { active.url = command.url; active.host = new URL(command.url).host || command.url; active.title = active.host; } break;
+      case 'reload': if (active) active.loading = true; window.setTimeout(() => { if (active) active.loading = false; this.emit(); }, 400); break;
+      case 'back': this.state.canBack = false; break;
+      case 'forward': this.state.canForward = true; break;
+      case 'stop': this.state.isLoading = false; break;
+      case 'setPreference': if (command.key === 'layout') this.state.layout = command.value as BrowserState['layout']; if (command.key === 'theme') this.state.theme = command.value as BrowserState['theme']; break;
+      case 'toggleDevTools': break;
+    }
+    this.emit();
+  }
+  private emit() { const snapshot = structuredClone(this.state); this.listeners.forEach((listener) => listener(snapshot)); }
+}

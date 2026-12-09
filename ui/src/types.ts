@@ -1,0 +1,53 @@
+export type LayoutMode = 'vertical' | 'compact';
+export type Theme = 'dark' | 'light' | 'system';
+export type TabStatus = 'default' | 'sleeping' | 'unread' | 'audio';
+
+export interface BrowserTab {
+  id: string;
+  title: string;
+  host: string;
+  url: string;
+  workspaceId: string;
+  active?: boolean;
+  pinned?: boolean;
+  status?: TabStatus;
+  loading?: boolean;
+  memoryMiB?: number;
+}
+
+export interface Workspace { id: string; name: string; color: string; }
+export interface Download { id: string; name: string; progress?: number; bytes?: string; done?: boolean; }
+export interface BrowserState {
+  tabs: BrowserTab[];
+  workspaces: Workspace[];
+  activeWorkspaceId: string;
+  canBack: boolean;
+  canForward: boolean;
+  isLoading: boolean;
+  isPrivate: boolean;
+  sidebarCollapsed: boolean;
+  layout: LayoutMode;
+  theme: Theme;
+  accent: string;
+  sidebarSide: 'left' | 'right';
+  downloads: Download[];
+  engine: { trackerCount: number | null; sandbox: boolean; memoryMiB: number | null };
+}
+
+export type BrowserCommand =
+  | { type: 'navigate'; url: string }
+  | { type: 'createTab'; url?: string }
+  | { type: 'closeTab'; id: string }
+  | { type: 'activateTab'; id: string }
+  | { type: 'reload'; id: string }
+  | { type: 'back'; id: string }
+  | { type: 'forward'; id: string }
+  | { type: 'stop'; id: string }
+  | { type: 'toggleDevTools' }
+  | { type: 'setPreference'; key: string; value: string | number | boolean };
+
+export interface BrowserBridge {
+  getState(): Promise<BrowserState>;
+  dispatch(command: BrowserCommand): Promise<void>;
+  subscribe(listener: (state: BrowserState) => void): () => void;
+}

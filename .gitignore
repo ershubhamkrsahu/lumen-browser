@@ -3,3 +3,5 @@
 /artifacts/*.zip
 *.profraw
 /lumen-browser-session.json
+ui/node_modules/
+ui/dist/
