@@ -18,7 +18,10 @@ use tao::{
     window::WindowBuilder,
 };
 use webkit2gtk::glib::{self, translate::ToGlibPtr};
-use webkit2gtk::{PermissionRequestExt, UserContentManagerExt, WebContextExt, WebViewExt};
+use webkit2gtk::{
+    PermissionRequestExt, UserContentManagerExt, WebContextExt, WebViewExt, WebsiteDataManagerExt,
+    WebsiteDataManagerExtManual, WebsiteDataTypes,
+};
 use webkit2gtk_sys as webkit_ffi;
 use wry::{NewWindowResponse, WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
 
@@ -986,6 +989,118 @@ fn open_private_window() {
     }
 }
 
+fn show_site_data(browser: &Rc<RefCell<Browser>>) {
+    let window = gtk::Window::new(gtk::WindowType::Toplevel);
+    window.set_title("Site data");
+    window.set_default_size(720, 480);
+    let panel = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    panel.set_margin_top(12);
+    panel.set_margin_bottom(12);
+    panel.set_margin_start(12);
+    panel.set_margin_end(12);
+    let list = gtk::Box::new(gtk::Orientation::Vertical, 5);
+    let types = WebsiteDataTypes::COOKIES
+        | WebsiteDataTypes::LOCAL_STORAGE
+        | WebsiteDataTypes::SESSION_STORAGE
+        | WebsiteDataTypes::INDEXEDDB_DATABASES;
+    let manager = browser.borrow().tabs.iter().find_map(|tab| {
+        tab.view
+            .as_ref()
+            .and_then(|view| view.webview().website_data_manager())
+    });
+    if let Some(manager) = manager {
+        let storage = format!(
+            "Profile storage: data={} cache={}",
+            manager
+                .base_data_directory()
+                .map(|path| path.to_string())
+                .unwrap_or_else(|| "unknown".into()),
+            manager
+                .base_cache_directory()
+                .map(|path| path.to_string())
+                .unwrap_or_else(|| "unknown".into())
+        );
+        panel.pack_start(&gtk::Label::new(Some(&storage)), false, false, 0);
+        let list_for_fetch = list.clone();
+        manager.clone().fetch(
+            types,
+            None::<&webkit2gtk::gio::Cancellable>,
+            move |result| match result {
+                Ok(records) => {
+                    if records.is_empty() {
+                        list_for_fetch.pack_start(
+                            &gtk::Label::new(Some("No cookies or site storage found.")),
+                            false,
+                            false,
+                            0,
+                        );
+                    }
+                    for record in records {
+                        let name = record
+                            .name()
+                            .map(|name| name.to_string())
+                            .unwrap_or_else(|| "unknown site".into());
+                        let size = record.size(types);
+                        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                        let label = gtk::Label::new(Some(&format!(
+                            "{name} — cookies/storage: {size} bytes"
+                        )));
+                        label.set_xalign(0.0);
+                        label.set_hexpand(true);
+                        let clear = gtk::Button::with_label("Clear this site");
+                        let manager_for_clear = manager.clone();
+                        let record_for_clear = record.clone();
+                        let name_for_clear = name.clone();
+                        clear.connect_clicked(move |_| {
+                            let name_for_callback = name_for_clear.clone();
+                            manager_for_clear.remove(
+                                types,
+                                &[&record_for_clear],
+                                None::<&gtk::gio::Cancellable>,
+                                move |result| match result {
+                                    Ok(()) => {
+                                        eprintln!("SITE_DATA_CLEARED site={name_for_callback}")
+                                    }
+                                    Err(error) => eprintln!(
+                                    "SITE_DATA_CLEAR_FAILED site={name_for_callback} error={error}"
+                                ),
+                                },
+                            );
+                        });
+                        row.pack_start(&label, true, true, 0);
+                        row.pack_start(&clear, false, false, 0);
+                        list_for_fetch.pack_start(&row, false, false, 0);
+                    }
+                    list_for_fetch.show_all();
+                }
+                Err(error) => {
+                    list_for_fetch.pack_start(
+                        &gtk::Label::new(Some(&format!("Could not inspect site data: {error}"))),
+                        false,
+                        false,
+                        0,
+                    );
+                    list_for_fetch.show_all();
+                }
+            },
+        );
+    } else {
+        panel.pack_start(
+            &gtk::Label::new(Some("No live page has a WebKitGTK data store yet.")),
+            false,
+            false,
+            0,
+        );
+    }
+    panel.pack_start(&list, true, true, 0);
+    let close = gtk::Button::with_label("Close");
+    let window_for_close = window.clone();
+    close.connect_clicked(move |_| window_for_close.close());
+    panel.pack_start(&close, false, false, 0);
+    window.add(&panel);
+    window.show_all();
+}
+
 fn show_privacy(browser: &Rc<RefCell<Browser>>) {
     let window = gtk::Window::new(gtk::WindowType::Toplevel);
     window.set_title("Privacy & Security");
@@ -1021,6 +1136,7 @@ fn show_privacy(browser: &Rc<RefCell<Browser>>) {
         0,
     );
     let clear_history = gtk::Button::with_label("Clear browsing history");
+    let site_data = gtk::Button::with_label("Inspect and clear site data…");
     let app = Rc::clone(browser);
     clear_history.connect_clicked(move |_| {
         let mut app = app.borrow_mut();
@@ -1028,6 +1144,8 @@ fn show_privacy(browser: &Rc<RefCell<Browser>>) {
         persist_session(&app);
         app.status.set_text("Browsing history cleared");
     });
+    let app = Rc::clone(browser);
+    site_data.connect_clicked(move |_| show_site_data(&app));
     let close = gtk::Button::with_label("Close");
     let window_for_close = window.clone();
     close.connect_clicked(move |_| window_for_close.close());
@@ -1062,6 +1180,7 @@ fn show_privacy(browser: &Rc<RefCell<Browser>>) {
         }
     });
     panel.pack_start(&clear_history, false, false, 0);
+    panel.pack_start(&site_data, false, false, 0);
     panel.pack_start(&close, false, false, 0);
     window.add(&panel);
     window.show_all();
