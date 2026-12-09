@@ -6,6 +6,7 @@ use lumen_browser::{
     Preferences, SessionState, TabResidency, TabState,
 };
 use std::{
+    borrow::Cow,
     cell::RefCell,
     path::PathBuf,
     ptr,
@@ -55,6 +56,11 @@ struct Browser {
     protection_exceptions: Vec<String>,
     preferences: Preferences,
     settings_window: Option<gtk::Window>,
+    shell_views: Option<Rc<RefCell<Vec<WebView>>>>,
+}
+
+struct ReactChrome {
+    views: Rc<RefCell<Vec<WebView>>>,
 }
 
 fn icon_button(icon: &str, label: &str) -> gtk::Button {
@@ -178,7 +184,7 @@ fn main() -> wry::Result<()> {
         active_id: None,
         next_id: active_id,
         tab_bar,
-        content,
+        content: content.clone(),
         address,
         status,
         auto_reclaim_limit: std::env::var("LUMEN_AUTO_RECLAIM_LIMIT")
@@ -195,6 +201,7 @@ fn main() -> wry::Result<()> {
         protection_exceptions: Vec::new(),
         preferences: data.preferences,
         settings_window: None,
+        shell_views: None,
     }));
     add_tab(&browser, active_url);
     for state in restored_background {
@@ -205,6 +212,11 @@ fn main() -> wry::Result<()> {
             add_tab(&browser, fixture_url(&format!("workload-{index:02}.html")));
         }
     }
+    let react_chrome = if std::env::var_os("LUMEN_REACT_NATIVE").is_some() {
+        Some(install_react_chrome(&browser, &root, &chrome, &content)?)
+    } else {
+        None
+    };
     let privacy_button = gtk::Button::with_label("Privacy");
     navigation.pack_start(&privacy_button, false, false, 0);
     let menu_button = gtk::Button::with_label("☰");
@@ -227,11 +239,32 @@ fn main() -> wry::Result<()> {
     );
     let address_for_shortcut = browser.borrow().address.clone();
     let browser_for_shortcuts = Rc::clone(&browser);
-    window
-        .gtk_window()
-        .connect_key_press_event(move |_, event| {
-            handle_shortcut(&browser_for_shortcuts, &address_for_shortcut, event)
-        });
+    let react_for_shortcuts = react_chrome;
+    window.gtk_window().connect_key_press_event(move |_, event| {
+        if let Some(chrome) = react_for_shortcuts.as_ref() {
+            let state = event.state();
+            let key = event
+                .keyval()
+                .name()
+                .map(|name| name.to_ascii_lowercase())
+                .unwrap_or_default();
+            if state.contains(gtk::gdk::ModifierType::CONTROL_MASK) && key == "l" {
+                eprintln!("REACT_SHORTCUT ctrl+l");
+                if let Some(toolbar) = chrome.views.borrow().first() {
+                    let _ = toolbar.focus();
+                    let _ = toolbar.evaluate_script(
+                        "(() => { const input=document.querySelector('.omnibox input'); if(input){input.focus(); input.select();} })()",
+                    );
+                }
+                return gtk::glib::Propagation::Stop;
+            }
+        }
+        let result = handle_shortcut(&browser_for_shortcuts, &address_for_shortcut, event);
+        if let Some(chrome) = react_for_shortcuts.as_ref() {
+            broadcast_shell_state(&browser_for_shortcuts, &chrome.views);
+        }
+        result
+    });
     root.show_all();
     if std::env::var("LUMEN_ACCEPTANCE").as_deref() == Ok("live-state") {
         start_live_state_acceptance(Rc::clone(&browser));
@@ -313,6 +346,12 @@ fn configure_runtime() {
     if args.iter().any(|arg| arg == "--local-fixtures") {
         std::env::remove_var("LUMEN_PREVIEW");
         std::env::remove_var("LUMEN_ENABLE_NETWORK");
+    }
+    if args.iter().any(|arg| arg == "--react-native") {
+        std::env::set_var("LUMEN_REACT_NATIVE", "1");
+    }
+    if args.iter().any(|arg| arg == "--gtk-fallback") {
+        std::env::remove_var("LUMEN_REACT_NATIVE");
     }
 }
 
@@ -1662,6 +1701,174 @@ fn zoom_for_url(browser: &Rc<RefCell<Browser>>, url: &str) -> f64 {
         .unwrap_or(app.preferences.default_zoom)
 }
 
+fn install_react_chrome(
+    browser: &Rc<RefCell<Browser>>,
+    root: &gtk::Box,
+    native_chrome: &gtk::Box,
+    content: &gtk::Box,
+) -> wry::Result<ReactChrome> {
+    root.remove(native_chrome);
+    root.remove(content);
+    let toolbar_host = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    toolbar_host.set_size_request(-1, 56);
+    let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    let sidebar_host = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    sidebar_host.set_size_request(240, -1);
+    body.pack_start(&sidebar_host, false, false, 0);
+    body.pack_start(content, true, true, 0);
+    root.pack_start(&toolbar_host, false, false, 0);
+    root.pack_start(&body, true, true, 0);
+    let shell_views = Rc::new(RefCell::new(Vec::<WebView>::new()));
+    let toolbar = build_shell_view(browser, &toolbar_host, "toolbar", Rc::clone(&shell_views));
+    let sidebar = build_shell_view(browser, &sidebar_host, "sidebar", Rc::clone(&shell_views));
+    shell_views.borrow_mut().push(toolbar);
+    shell_views.borrow_mut().push(sidebar);
+    browser.borrow_mut().shell_views = Some(Rc::clone(&shell_views));
+    broadcast_shell_state(browser, &shell_views);
+    Ok(ReactChrome { views: shell_views })
+}
+
+fn ui_asset_root() -> PathBuf {
+    let installed = std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(PathBuf::from))
+        .map(|bin| bin.join("../share/lumen-browser/ui"));
+    installed
+        .filter(|path| path.join("index.html").is_file())
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui/dist"))
+}
+
+fn build_shell_view(
+    browser: &Rc<RefCell<Browser>>,
+    host: &gtk::Box,
+    chrome: &str,
+    shell_views: Rc<RefCell<Vec<WebView>>>,
+) -> WebView {
+    let app = Rc::clone(browser);
+    let views = Rc::clone(&shell_views);
+    WebViewBuilder::new()
+        .with_transparent(false)
+        .with_custom_protocol("lumen-shell".into(), move |_id, request| {
+            let relative = request.uri().path().trim_start_matches('/').to_string();
+            let relative = if relative.is_empty() || relative == "index.html" {
+                "index.html".to_string()
+            } else {
+                relative
+            };
+            let path = ui_asset_root().join(&relative);
+            let body = std::fs::read(path).unwrap_or_default();
+            let mime = match relative.rsplit('.').next() {
+                Some("html") => "text/html; charset=utf-8",
+                Some("js") => "text/javascript; charset=utf-8",
+                Some("css") => "text/css; charset=utf-8",
+                Some("svg") => "image/svg+xml",
+                _ => "application/octet-stream",
+            };
+            wry::http::Response::builder()
+                .status(if body.is_empty() { 404 } else { 200 })
+                .header("Content-Type", mime)
+                .body(Cow::Owned(body))
+                .unwrap()
+        })
+        .with_ipc_handler(move |request| {
+            if request.uri().scheme_str() != Some("lumen-shell") {
+                eprintln!("BRIDGE_REJECTED untrusted_origin={:?}", request.uri());
+                return;
+            }
+            let Ok(message) = serde_json::from_str::<serde_json::Value>(request.body()) else {
+                return;
+            };
+            if message
+                .pointer("/command/type")
+                .and_then(|value| value.as_str())
+                == Some("getState")
+            {
+                broadcast_shell_state(&app, &views);
+                return;
+            }
+            if let Some(command) = bridge::parse_trusted(request.body(), Some("lumen-shell")) {
+                apply_shell_command(&app, command);
+                broadcast_shell_state(&app, &views);
+            }
+        })
+        .with_url(format!("lumen-shell://index.html?chrome={chrome}"))
+        .build_gtk(host)
+        .expect("create trusted React chrome view")
+}
+
+fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserCommand) {
+    match command {
+        bridge::BrowserCommand::Navigate { url } => {
+            if allowed_navigation(&url) {
+                browser.borrow().address.set_text(&url);
+                navigate_from_address(browser);
+            }
+        }
+        bridge::BrowserCommand::CreateTab { url } => {
+            let target = url.unwrap_or_else(|| new_tab_url(browser));
+            if allowed_navigation(&target) {
+                add_tab(browser, target);
+            }
+        }
+        bridge::BrowserCommand::CloseTab { id } => close_tab(browser, id),
+        bridge::BrowserCommand::ActivateTab { id } => switch_tab(browser, id),
+        bridge::BrowserCommand::Reload { id } => with_tab(browser, id, |tab| {
+            if let Some(view) = tab.view.as_ref() {
+                let _ = view.reload();
+            }
+        }),
+        bridge::BrowserCommand::Back { id } => with_tab(browser, id, |tab| {
+            if let Some(view) = tab.view.as_ref() {
+                let _ = view.evaluate_script("history.back();");
+            }
+        }),
+        bridge::BrowserCommand::Forward { id } => with_tab(browser, id, |tab| {
+            if let Some(view) = tab.view.as_ref() {
+                let _ = view.evaluate_script("history.forward();");
+            }
+        }),
+        bridge::BrowserCommand::Stop { id } => with_tab(browser, id, |tab| {
+            if let Some(view) = tab.view.as_ref() {
+                let _ = view.evaluate_script("window.stop();");
+            }
+        }),
+        bridge::BrowserCommand::ToggleDevTools => {}
+        bridge::BrowserCommand::SetPreference { key: _, value: _ } => {}
+    }
+}
+
+fn shell_state(browser: &Browser) -> serde_json::Value {
+    serde_json::json!({
+        "tabs": browser.tabs.iter().map(|tab| serde_json::json!({
+            "id": tab.id.to_string(), "title": tab.state.title, "host": tab.state.url,
+            "url": tab.state.url, "workspaceId": "default", "active": browser.active_id == Some(tab.id),
+            "loading": browser.status.text().contains("Loading")
+        })).collect::<Vec<_>>(),
+        "workspaces": [{"id":"default","name":"Research","color":"#6366F1"}],
+        "activeWorkspaceId":"default", "canBack":false, "canForward":false,
+        "isLoading": browser.status.text().contains("Loading"), "isPrivate": browser.private_mode,
+        "sidebarCollapsed":false, "layout":"vertical", "theme":"dark", "accent":"#6366F1",
+        "sidebarSide":"left", "downloads":[],
+        "engine":{"trackerCount":null,"sandbox":true,"memoryMiB":null}
+    })
+}
+
+fn broadcast_shell_state(browser: &Rc<RefCell<Browser>>, views: &Rc<RefCell<Vec<WebView>>>) {
+    let payload =
+        serde_json::to_string(&shell_state(&browser.borrow())).unwrap_or_else(|_| "{}".into());
+    let script = format!("window.dispatchEvent(new CustomEvent('lumen-state',{{detail:{{kind:'state',state:{payload}}}}}));");
+    for view in views.borrow().iter() {
+        let _ = view.evaluate_script(&script);
+    }
+}
+
+fn notify_shell(browser: &Rc<RefCell<Browser>>) {
+    let views = browser.borrow().shell_views.clone();
+    if let Some(views) = views {
+        broadcast_shell_state(browser, &views);
+    }
+}
+
 fn build_view(browser: &Rc<RefCell<Browser>>, id: u64, url: &str, content: &gtk::Box) -> WebView {
     let app_for_page = Rc::clone(browser);
     let app_for_title = Rc::clone(browser);
@@ -1752,6 +1959,8 @@ fn build_view(browser: &Rc<RefCell<Browser>>, id: u64, url: &str, content: &gtk:
                 if app.active_id == Some(id) {
                     app.status.set_text("Loading…");
                 }
+                drop(app);
+                notify_shell(&app_for_page);
                 return;
             }
             if let wry::PageLoadEvent::Finished = event {
@@ -1842,6 +2051,8 @@ fn build_view(browser: &Rc<RefCell<Browser>>, id: u64, url: &str, content: &gtk:
                         }
                     }
                 }
+                drop(app);
+                notify_shell(&app_for_page);
             }
         })
         .with_document_title_changed_handler(move |title| {
@@ -1857,6 +2068,8 @@ fn build_view(browser: &Rc<RefCell<Browser>>, id: u64, url: &str, content: &gtk:
                 tab.title = title;
             }
             persist_session(&app);
+            drop(app);
+            notify_shell(&app_for_title);
         })
         .with_navigation_handler(move |candidate| {
             if std::env::var_os("LUMEN_PREVIEW").is_some() {
@@ -2109,6 +2322,7 @@ fn navigate_from_address(browser: &Rc<RefCell<Browser>>) {
     with_active(browser, |tab| {
         if let Some(view) = tab.view.as_ref() {
             let _ = view.load_url(&address);
+            let _ = view.focus();
         }
     });
 }

@@ -136,5 +136,14 @@ Use `bun run build` for the offline static bundle. The typed `BrowserBridge`
 interface is in `ui/src/types.ts`; `MockBridge` powers the standalone shell and
 `RustBridge` uses Wry IPC only from the trusted `lumen-shell:` origin. The Rust
 host validates that origin and command schema in `src/bridge.rs`; ordinary page
-IPC is rejected. Native GTK remains the default launcher until the React shell
-has completed the WebKit allocation and native viewport integration checkpoint.
+IPC is rejected. The installed launcher packages the built shell under
+`~/.local/share/lumen-browser/ui` and opens React toolbar/sidebar WebViews by
+default beside the Rust-owned WebKit page. The GTK path remains available with:
+
+```sh
+~/.local/bin/lumen-browser --profile --gtk-fallback
+```
+
+The native Wayland check verified Ctrl+L → `https://example.com` → Enter,
+committed URL reflection, second-tab creation, Ctrl+Shift+Tab switching, and a
+`739x999` page viewport matching its WebKit allocation.
