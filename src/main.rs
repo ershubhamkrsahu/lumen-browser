@@ -22,8 +22,8 @@ use tao::{
 };
 use webkit2gtk::glib::{self, translate::ToGlibPtr};
 use webkit2gtk::{
-    PermissionRequestExt, UserContentManagerExt, WebContextExt, WebViewExt, WebsiteDataManagerExt,
-    WebsiteDataManagerExtManual, WebsiteDataTypes,
+    FindControllerExt, PermissionRequestExt, UserContentManagerExt, WebContextExt, WebViewExt,
+    WebsiteDataManagerExt, WebsiteDataManagerExtManual, WebsiteDataTypes,
 };
 use webkit2gtk_sys as webkit_ffi;
 use wry::{NewWindowResponse, WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
@@ -63,6 +63,16 @@ struct Browser {
     chrome_popup_open: bool,
     main_menu: Option<gtk::Popover>,
     native_controls: Option<gtk::Box>,
+    find_ui: Option<FindUi>,
+    find_connected: std::collections::HashSet<u64>,
+}
+
+#[derive(Clone)]
+struct FindUi {
+    host: gtk::Box,
+    entry: gtk::Entry,
+    count: gtk::Label,
+    active_tab: Rc<std::cell::Cell<Option<u64>>>,
 }
 
 struct ReactChrome {
@@ -141,6 +151,9 @@ fn install_chrome_css() {
         popover.lumen-main-menu { padding: 4px; border-radius: 9px; }
         popover.lumen-main-menu button { min-height: 30px; padding: 5px 10px; border-radius: 6px; box-shadow: none; }
         popover.lumen-main-menu button:hover { background-color: alpha(@theme_fg_color, 0.08); }
+        #lumen-find-bar { padding: 6px; border-radius: 8px; border: 1px solid alpha(@theme_fg_color, 0.16); background-color: @theme_bg_color; box-shadow: 0 4px 16px alpha(#000000, 0.22); }
+        #lumen-find-bar entry { min-width: 220px; }
+        #lumen-find-bar label { padding: 0 4px; color: @theme_fg_color; }
         .lumen-tab { padding: 5px 8px; border-radius: 6px; }
         .lumen-tab.lumen-active-tab { background-color: @theme_selected_bg_color; color: @theme_selected_fg_color; border: 1px solid @theme_selected_bg_color; font-weight: 600; }
         .lumen-tab-close { padding: 4px 7px; color: @theme_fg_color; }
@@ -280,6 +293,8 @@ fn main() -> wry::Result<()> {
         chrome_popup_open: false,
         main_menu: None,
         native_controls: None,
+        find_ui: None,
+        find_connected: std::collections::HashSet::new(),
     }));
     add_tab(&browser, active_url);
     for state in restored_background {
@@ -358,6 +373,9 @@ fn main() -> wry::Result<()> {
     }
     if let Some(host) = browser.borrow().settings_host.as_ref() {
         host.hide();
+    }
+    if let Some(find) = browser.borrow().find_ui.as_ref() {
+        find.host.hide();
     }
     if std::env::var("LUMEN_ACCEPTANCE").as_deref() == Ok("live-state") {
         start_live_state_acceptance(Rc::clone(&browser));
@@ -912,6 +930,7 @@ fn handle_shortcut(
             address.grab_focus();
             address.select_region(0, -1);
         }
+        ("f", false) => open_find(browser),
         ("r", false) => {
             with_active(browser, |tab| {
                 if let Some(view) = tab.view.as_ref() {
@@ -951,6 +970,104 @@ fn cycle_tab(browser: &Rc<RefCell<Browser>>, forward: bool) {
         (index + ids.len() - 1) % ids.len()
     };
     switch_tab(browser, ids[next]);
+}
+
+fn open_find(browser: &Rc<RefCell<Browser>>) {
+    let ui = browser.borrow().find_ui.clone();
+    let Some(ui) = ui else { return };
+    ui.active_tab.set(browser.borrow().active_id);
+    ui.host.show_all();
+    ui.entry.set_text("");
+    ui.count.set_text("0 matches");
+    ui.entry.grab_focus();
+}
+
+fn close_find(browser: &Rc<RefCell<Browser>>) {
+    let ui = {
+        let app = browser.borrow();
+        app.find_ui.clone()
+    };
+    if let Some(ui) = ui {
+        ui.host.hide();
+        ui.active_tab.set(None);
+    }
+    with_active(browser, |tab| {
+        if let Some(view) = tab.view.as_ref() {
+            if let Some(controller) = webkit_find_controller(view) {
+                controller.search_finish();
+            }
+            let _ = view.focus();
+        }
+    });
+    browser.borrow_mut().chrome_focused = false;
+}
+
+fn perform_find(browser: &Rc<RefCell<Browser>>, previous: bool) {
+    let (query, active, ui) = {
+        let app = browser.borrow();
+        let Some(ui) = app.find_ui.clone() else {
+            return;
+        };
+        (ui.entry.text().to_string(), app.active_id, ui)
+    };
+    let Some(id) = active else { return };
+    ui.active_tab.set(Some(id));
+    let controller = {
+        let app = browser.borrow();
+        let Some(tab) = app.tabs.iter().find(|tab| tab.id == id) else {
+            return;
+        };
+        let Some(view) = tab.view.as_ref() else {
+            return;
+        };
+        let Some(controller) = webkit_find_controller(view) else {
+            ui.count.set_text("Unavailable");
+            return;
+        };
+        controller
+    };
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        controller.search_finish();
+        ui.count.set_text("0 matches");
+        return;
+    }
+    let options = webkit_ffi::WEBKIT_FIND_OPTIONS_CASE_INSENSITIVE
+        | webkit_ffi::WEBKIT_FIND_OPTIONS_WRAP_AROUND;
+    if previous {
+        controller.search_previous();
+    } else if controller.search_text().as_deref() == Some(trimmed) {
+        controller.search_next();
+    } else {
+        controller.search(trimmed, options, 10_000);
+    }
+    ui.count.set_text("Searching…");
+    let should_connect = browser.borrow_mut().find_connected.insert(id);
+    if should_connect {
+        let weak = Rc::downgrade(browser);
+        let count_label = ui.count.clone();
+        let active_tab = ui.active_tab.clone();
+        controller.connect_counted_matches(move |_, matches| {
+            if let Some(app) = weak.upgrade() {
+                if app.borrow().active_id == active_tab.get() {
+                    let message = if matches == 0 {
+                        "No matches".to_string()
+                    } else {
+                        format!("{matches} matches")
+                    };
+                    count_label.set_text(&message);
+                }
+            }
+        });
+    }
+    controller.count_matches(trimmed, options, 10_000);
+}
+
+fn webkit_find_controller(view: &WebView) -> Option<webkit2gtk::FindController> {
+    view.webview()
+        .downcast::<webkit2gtk::WebView>()
+        .ok()
+        .and_then(|view| view.find_controller())
 }
 
 fn toggle_bookmark(browser: &Rc<RefCell<Browser>>) {
@@ -1689,6 +1806,17 @@ fn add_metadata_tab(browser: &Rc<RefCell<Browser>>, mut state: TabState) {
 }
 
 fn switch_tab(browser: &Rc<RefCell<Browser>>, id: u64) {
+    let close_find_bar = {
+        let app = browser.borrow();
+        app.active_id != Some(id)
+            && app
+                .find_ui
+                .as_ref()
+                .is_some_and(|find| find.host.is_visible())
+    };
+    if close_find_bar {
+        close_find(browser);
+    }
     if browser.borrow().settings_open {
         close_react_settings(browser);
     }
@@ -1767,6 +1895,13 @@ fn switch_tab(browser: &Rc<RefCell<Browser>>, id: u64) {
     }
     persist_session(&app);
     drop(app);
+    if close_find_bar {
+        with_active(browser, |tab| {
+            if let Some(view) = tab.view.as_ref() {
+                let _ = view.focus();
+            }
+        });
+    }
     if std::env::var_os("LUMEN_VIEWPORT_CHECK").is_some() {
         let app = Rc::clone(browser);
         gtk::glib::timeout_add_local_once(Duration::from_millis(250), move || {
@@ -1825,6 +1960,60 @@ fn install_react_chrome(
     settings_host.set_hexpand(true);
     settings_host.hide();
     content_overlay.add_overlay(&settings_host);
+    let find_host = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    find_host.set_widget_name("lumen-find-bar");
+    find_host.style_context().add_class("lumen-find-bar");
+    find_host.set_halign(gtk::Align::End);
+    find_host.set_valign(gtk::Align::Start);
+    find_host.set_margin_top(12);
+    find_host.set_margin_end(12);
+    let find_entry = gtk::Entry::new();
+    find_entry.set_width_chars(24);
+    find_entry.set_placeholder_text(Some("Find in page"));
+    if let Some(accessible) = find_entry.accessible() {
+        accessible.set_name("Find in page");
+    }
+    let find_count = gtk::Label::new(Some("0 matches"));
+    let find_previous = icon_button("go-up-symbolic", "Previous match");
+    let find_next = icon_button("go-down-symbolic", "Next match");
+    let find_close = icon_button("window-close-symbolic", "Close find bar");
+    find_host.pack_start(&find_entry, false, false, 0);
+    find_host.pack_start(&find_count, false, false, 0);
+    find_host.pack_start(&find_previous, false, false, 0);
+    find_host.pack_start(&find_next, false, false, 0);
+    find_host.pack_start(&find_close, false, false, 0);
+    find_host.set_visible(false);
+    content_overlay.add_overlay(&find_host);
+    browser.borrow_mut().find_ui = Some(FindUi {
+        host: find_host.clone(),
+        entry: find_entry.clone(),
+        count: find_count,
+        active_tab: Rc::new(std::cell::Cell::new(None)),
+    });
+    let app = Rc::clone(browser);
+    find_entry.connect_changed(move |_| perform_find(&app, false));
+    let app = Rc::clone(browser);
+    find_previous.connect_clicked(move |_| perform_find(&app, true));
+    let app = Rc::clone(browser);
+    find_next.connect_clicked(move |_| perform_find(&app, false));
+    let app = Rc::clone(browser);
+    find_close.connect_clicked(move |_| close_find(&app));
+    let app = Rc::clone(browser);
+    find_entry.connect_key_press_event(move |_, event| {
+        let key = event.keyval().name().unwrap_or_default();
+        if key == "Escape" {
+            close_find(&app);
+            return gtk::glib::Propagation::Stop;
+        }
+        if key == "Return" || key == "KP_Enter" {
+            perform_find(
+                &app,
+                event.state().contains(gtk::gdk::ModifierType::SHIFT_MASK),
+            );
+            return gtk::glib::Propagation::Stop;
+        }
+        gtk::glib::Propagation::Proceed
+    });
     let toolbar_host = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     toolbar_host.set_size_request(
         -1,
@@ -2206,7 +2395,11 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
                         16,
                     ));
                     let items = gtk::Box::new(gtk::Orientation::Vertical, 4);
-                    for (label, privacy) in [("Settings", false), ("Privacy & Security", true)] {
+                    for (label, action) in [
+                        ("Find in Page  ·  Ctrl+F", 0),
+                        ("Settings", 1),
+                        ("Privacy & Security", 2),
+                    ] {
                         let button = gtk::Button::with_label(label);
                         let app = Rc::downgrade(browser);
                         let pop = popup.clone();
@@ -2216,10 +2409,10 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
                             }
                             pop.popdown();
                             if let Some(app) = app.upgrade() {
-                                if privacy {
-                                    show_privacy(&app);
-                                } else {
-                                    show_react_settings(&app);
+                                match action {
+                                    0 => open_find(&app),
+                                    1 => show_react_settings(&app),
+                                    _ => show_privacy(&app),
                                 }
                                 notify_shell(&app);
                             }
@@ -2794,8 +2987,13 @@ fn discard_oldest_background(browser: &Rc<RefCell<Browser>>) {
 
 fn discard_tab(browser: &Rc<RefCell<Browser>>, id: u64, message: &str) {
     let mut app = browser.borrow_mut();
+    app.find_connected.remove(&id);
+    let content = app.content.clone();
     if let Some(tab) = app.tabs.iter_mut().find(|tab| tab.id == id) {
-        tab.view.take();
+        if let Some(view) = tab.view.take() {
+            content.remove(&view.webview());
+            drop(view);
+        }
         tab.state.residency = TabResidency::Discarded;
     }
     if let Some(tab) = app.session.tabs.iter_mut().find(|tab| tab.id == id) {
@@ -2816,6 +3014,7 @@ fn close_tab(browser: &Rc<RefCell<Browser>>, id: u64) {
     };
     let was_active = app.active_id == Some(id);
     let closed = app.tabs.remove(index);
+    app.find_connected.remove(&id);
     app.closed_tabs.push(closed.state.clone());
     if app.closed_tabs.len() > 20 {
         app.closed_tabs.remove(0);

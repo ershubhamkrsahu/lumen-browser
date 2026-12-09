@@ -1,0 +1,23 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Find and Focus Fixture</title>
+<style>
+  body { font: 18px system-ui; margin: 32px; background: #f3f4f6; color: #17191d; }
+  main { max-width: 680px; padding: 24px; background: white; border: 1px solid #d7dbe2; border-radius: 8px; }
+  textarea { width: 100%; min-height: 100px; }
+</style>
+<main>
+  <h1>Find and Focus Fixture</h1>
+  <p>Find target: one.</p>
+  <p>Find target: two.</p>
+  <label for="draft">Focus return input</label>
+  <textarea id="draft"></textarea>
+  <p id="key-result">Page has not received a key after find closed.</p>
+</main>
+<script>
+  document.addEventListener('keydown', event => {
+    if (event.key.length === 1) {
+      document.querySelector('#key-result').textContent = `Page received key: ${event.key}`;
+    }
+  });
+</script>
