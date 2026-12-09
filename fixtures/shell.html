@@ -22,6 +22,9 @@ reloadButton.addEventListener('click',()=>{count=0; counterEl.textContent=count;
 const go=()=>reportNavigation('Navigation is restricted to controlled fixtures in this milestone.');
 goButton.addEventListener('click',go);
 addressInput.addEventListener('keydown',event=>{if(event.key==='Enter') go();});
-newButton.addEventListener('click',()=>{if(window.ipc) window.ipc.postMessage('new-tab'); else statusEl.textContent='New-tab IPC is unavailable in this fixture run.';});
+newButton.addEventListener('click',()=>{
+  statusEl.textContent=window.ipc ? 'New tab requested.' : 'New-tab IPC is unavailable in this fixture run.';
+  if(window.ipc) window.ipc.postMessage('new-tab');
+});
 window.addEventListener('keydown',event=>{if(event.ctrlKey&&event.key==='l') addressInput.focus();});
 </script>
