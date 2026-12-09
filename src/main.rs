@@ -1835,6 +1835,9 @@ fn build_shell_view(
                 return;
             }
             if let Some(command) = bridge::parse_trusted(request.body(), Some("lumen-shell")) {
+                if std::env::var_os("LUMEN_TRACE_BRIDGE").is_some() {
+                    eprintln!("SHELL_COMMAND {}", request.body());
+                }
                 apply_shell_command(&app, command);
                 broadcast_shell_state(&app, &views);
             }
