@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { CSSProperties } from 'react';
 import { ArrowLeft, ArrowRight, AudioLines, Command, Download, Ellipsis, Globe2, History, LayoutPanelLeft, LoaderCircle, LockKeyhole, Menu, MonitorDown, PanelLeftClose, PanelLeftOpen, Plus, RotateCw, Search, Settings2, ShieldCheck, Sparkles, X } from 'lucide-react';
@@ -88,13 +88,50 @@ function SettingsChrome({ state, bridge }: { state: BrowserState; bridge: Browse
 function ToolbarChrome({ state, bridge }: { state: BrowserState; bridge: BrowserBridge }) {
   const active = state.tabs.find((tab) => tab.active) ?? state.tabs[0];
   const [value, setValue] = useState(active.url);
-  const [menu, setMenu] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const editingAddress = useRef(false);
+  const selectAfterValueCommit = useRef(false);
+  const lastActiveTabId = useRef(active.id);
   const submit = () => { const raw = value.trim(); if (!raw) return; const url = /^(https?:|lumen:|file:)/.test(raw) ? raw : `https://duckduckgo.com/?q=${encodeURIComponent(raw)}`; bridge.dispatch({ type: 'navigate', url }); inputRef.current?.blur(); };
-  useEffect(() => setValue(active.url), [active.url]);
-  useEffect(() => { const onKey = (event: KeyboardEvent) => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'l') { event.preventDefault(); inputRef.current?.focus(); inputRef.current?.select(); } }; window.addEventListener('keydown', onKey); return () => window.removeEventListener('keydown', onKey); }, []);
+  useEffect(() => {
+    const switchedTabs = lastActiveTabId.current !== active.id;
+    lastActiveTabId.current = active.id;
+    if (switchedTabs || !editingAddress.current) setValue(active.url);
+  }, [active.id, active.url]);
+  useLayoutEffect(() => {
+    if (selectAfterValueCommit.current) {
+      inputRef.current?.select();
+      selectAfterValueCommit.current = false;
+    }
+  }, [value]);
+  useEffect(() => {
+    const trustedWindow = window as Window & { __lumenFocusAddress?: () => void };
+    const focusAddress = () => {
+      const input = inputRef.current;
+      if (!input) return;
+      editingAddress.current = true;
+      if (input.value !== active.url) {
+        selectAfterValueCommit.current = true;
+        setValue(active.url);
+      }
+      input.focus();
+      if (!selectAfterValueCommit.current) input.select();
+    };
+    trustedWindow.__lumenFocusAddress = focusAddress;
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'l') {
+        event.preventDefault();
+        focusAddress();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      if (trustedWindow.__lumenFocusAddress === focusAddress) delete trustedWindow.__lumenFocusAddress;
+    };
+  }, [active.url]);
   const classes = `native-toolbar theme-${state.theme}${state.addressHover ? ' address-auto-hide' : ''}${state.transparency ? ' translucent' : ''}`;
-  return <div className={classes} style={{ '--accent': state.accent } as CSSProperties}><button className="icon-button" aria-label="Back" title="Back" disabled={!state.canBack} onClick={() => bridge.dispatch({ type: 'back', id: active.id })}><ArrowLeft size={16} /></button><button className="icon-button" aria-label="Forward" title="Forward" disabled={!state.canForward} onClick={() => bridge.dispatch({ type: 'forward', id: active.id })}><ArrowRight size={16} /></button><button className="icon-button" aria-label={state.isLoading ? 'Stop' : 'Reload'} title={state.isLoading ? 'Stop' : 'Reload'} onClick={() => bridge.dispatch({ type: state.isLoading ? 'stop' : 'reload', id: active.id } as never)}>{state.isLoading ? <X size={16} /> : <RotateCw size={16} />}</button><form className="omnibox" onSubmit={(event) => { event.preventDefault(); submit(); }}><LockKeyhole size={13} /><input ref={inputRef} value={value} onChange={(event) => setValue(event.target.value)} onFocus={() => bridge.dispatch({ type: 'setChromeFocus', focused: true })} onBlur={() => bridge.dispatch({ type: 'setChromeFocus', focused: false })} onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); inputRef.current?.blur(); bridge.dispatch({ type: 'focusPage' }); } }} aria-label="Address and search" /></form><button className="icon-button" aria-label="Main menu" title="Main menu" onClick={() => bridge.dispatch({ type: 'openMenu' })}><Menu size={17} /></button>{menu && <div className="native-menu"><button onClick={() => { setMenu(false); bridge.dispatch({ type: 'openSettings' }); }}><Settings2 size={14} />Settings</button><button onClick={() => setMenu(false)}><ShieldCheck size={14} />Privacy & Security</button></div>}</div>;
+  return <div className={classes} style={{ '--accent': state.accent } as CSSProperties}><button className="icon-button" aria-label="Back" title="Back" disabled={!state.canBack} onClick={() => bridge.dispatch({ type: 'back', id: active.id })}><ArrowLeft size={16} /></button><button className="icon-button" aria-label="Forward" title="Forward" disabled={!state.canForward} onClick={() => bridge.dispatch({ type: 'forward', id: active.id })}><ArrowRight size={16} /></button><button className="icon-button" aria-label={state.isLoading ? 'Stop' : 'Reload'} title={state.isLoading ? 'Stop' : 'Reload'} onClick={() => bridge.dispatch({ type: state.isLoading ? 'stop' : 'reload', id: active.id } as never)}>{state.isLoading ? <X size={16} /> : <RotateCw size={16} />}</button><form className="omnibox" onSubmit={(event) => { event.preventDefault(); submit(); }}><LockKeyhole size={13} /><input ref={inputRef} value={value} onChange={(event) => setValue(event.target.value)} onFocus={() => { editingAddress.current = true; bridge.dispatch({ type: 'setChromeFocus', focused: true }); }} onBlur={() => { editingAddress.current = false; setValue(active.url); bridge.dispatch({ type: 'setChromeFocus', focused: false }); }} onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); inputRef.current?.blur(); bridge.dispatch({ type: 'focusPage' }); } }} aria-label="Address and search" /></form><button className="icon-button" aria-label="Main menu" title="Main menu" onClick={() => bridge.dispatch({ type: 'openMenu' })}><Menu size={17} /></button></div>;
 }
 
 function TabItem({ tab, bridge, onActivate, onClose }: { tab: BrowserTab; bridge: BrowserBridge; onActivate: () => void; onClose: () => void }) {

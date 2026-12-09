@@ -17,7 +17,7 @@ if pgrep -x lumen-browser >/dev/null; then
 fi
 
 profile=$(mktemp -d /tmp/lumen-close-recovery-XXXXXX)
-mkdir -p "$profile/config" "$profile/cache"
+mkdir -p "$profile/config" "$profile/cache" "$profile/state"
 pid=
 restart_mode=
 cleanup() {
@@ -30,7 +30,8 @@ trap cleanup EXIT
 
 launch() {
   HOME="$profile" XDG_DATA_HOME="$desktop_data" XDG_CONFIG_HOME="$profile/config" \
-    XDG_CACHE_HOME="$profile/cache" gtk-launch lumen-browser >>"$profile/launcher.log" 2>&1 &
+    XDG_CACHE_HOME="$profile/cache" XDG_STATE_HOME="$profile/state" \
+    gtk-launch lumen-browser >>"$profile/launcher.log" 2>&1 &
   local launcher_pid=$!
   for _ in $(seq 1 100); do
     for candidate in $(pgrep -x lumen-browser || true); do
@@ -51,7 +52,13 @@ launch() {
     sleep 0.1
   done
   [[ -n "$address" ]] || { echo "Lumen window did not appear in Hyprland" >&2; return 1; }
-  hyprctl dispatch focuswindow "address:$address" >/dev/null || true
+  hyprctl dispatch "hl.dsp.focus({ window = 'address:$address' })" >/dev/null
+  local active_pid
+  active_pid=$(hyprctl activewindow | sed -n 's/^[[:space:]]*pid: //p' | head -n1)
+  [[ "$active_pid" == "$pid" ]] || {
+    echo "Wayland focus did not move to isolated Lumen (focused pid: ${active_pid:-unknown}, expected: $pid)." >&2
+    return 1
+  }
 }
 
 state="$profile/.local/state/lumen-browser/lumen-browser-state.json"
@@ -76,7 +83,11 @@ wait_state() {
 
 send() { wtype "$@"; sleep 0.25; }
 close_window() {
-  hyprctl dispatch closewindow >/dev/null 2>&1 || true
+  local window_address
+  window_address=$(hyprctl clients -j | jq -r --argjson pid "$pid" '.[] | select(.pid == $pid and .class == "lumen-browser") | .address' | head -n1)
+  if [[ -n "$window_address" ]]; then
+    hyprctl dispatch "hl.dsp.window.close({ window = 'address:$window_address' })" >/dev/null 2>&1 || true
+  fi
   for _ in $(seq 1 50); do
     kill -0 "$pid" 2>/dev/null || { pid=; restart_mode=window-close; return 0; }
     sleep 0.1

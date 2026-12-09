@@ -382,12 +382,17 @@ fn main() -> wry::Result<()> {
                 browser_for_shortcuts.borrow_mut().chrome_focused = true;
                 if let Some(toolbar) = chrome.views.borrow().first() {
                     let _ = toolbar.focus();
-                        let script = if std::env::var_os("LUMEN_TRACE_POINTER").is_some() {
-                            "(() => { const input=document.querySelector('.omnibox input'); if(input){input.focus(); input.select(); const detail=`active=${document.activeElement===input} selected=${input.selectionStart}:${input.selectionEnd} length=${input.value.length}`; window.ipc?.postMessage(JSON.stringify({kind:'browser-command',command:{type:'pointerTrace',stage:'omnibox-select',detail}}));} else { window.ipc?.postMessage(JSON.stringify({kind:'browser-command',command:{type:'pointerTrace',stage:'omnibox-select',detail:'input-missing'}})); } })()"
-                        } else {
-                            "(() => { const input=document.querySelector('.omnibox input'); if(input){input.focus(); input.select();} })()"
-                        };
-                        let _ = toolbar.evaluate_script(script);
+                    // The native shortcut can arrive before React has mounted its
+                    // toolbar input. Retry briefly so the first Ctrl+L after
+                    // launcher startup behaves the same as later presses.
+                    let script = if std::env::var_os("LUMEN_TRACE_POINTER").is_some() {
+                        "(() => { let tries = 0; const focusAddress = () => { if (typeof window.__lumenFocusAddress === 'function') { window.__lumenFocusAddress(); setTimeout(() => { const input = document.querySelector('.omnibox input'); if (input && window.ipc) { const detail = `active=${document.activeElement === input} selected=${input.selectionStart}:${input.selectionEnd} length=${input.value.length}`; window.ipc.postMessage(JSON.stringify({kind:'browser-command',command:{type:'pointerTrace',stage:'omnibox-select',detail}})); } }, 50); } else if (++tries < 80) { setTimeout(focusAddress, 25); } else if (window.ipc) { window.ipc.postMessage(JSON.stringify({kind:'browser-command',command:{type:'pointerTrace',stage:'omnibox-select',detail:'handler-missing-after-retry'}})); } }; focusAddress(); })()"
+                    } else {
+                        // Keep production logs quiet while using the same retry
+                        // behavior as the opt-in traced path.
+                        "(() => { let tries = 0; const focusAddress = () => { if (typeof window.__lumenFocusAddress === 'function') { window.__lumenFocusAddress(); } else if (++tries < 80) { setTimeout(focusAddress, 25); } }; focusAddress(); })()"
+                    };
+                    let _ = toolbar.evaluate_script(script);
                 }
                 return gtk::glib::Propagation::Stop;
             }
@@ -2619,6 +2624,7 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
                 if let Some(toolbar) = views.first() {
                     let widget = toolbar.webview();
                     let popup = gtk::Popover::new(Some(&widget));
+                    popup.set_modal(true);
                     popup.style_context().add_class("lumen-main-menu");
                     if browser.borrow().preferences.transparency {
                         popup.style_context().add_class("lumen-translucent");
@@ -2639,6 +2645,7 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
                         16,
                     ));
                     let items = gtk::Box::new(gtk::Orientation::Vertical, 4);
+                    let mut first_action = None;
                     for (label, action) in [
                         ("Find in Page  ·  Ctrl+F", 0),
                         ("Search Tabs  ·  Ctrl+Shift+A", 1),
@@ -2665,12 +2672,61 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
                                 notify_shell(&app);
                             }
                         });
+                        if first_action.is_none() {
+                            first_action = Some(button.clone());
+                        }
                         items.pack_start(&button, false, false, 0);
                     }
+                    let focused_action = Rc::new(std::cell::Cell::new(0_usize));
+                    let items_for_keys = items.clone();
+                    let focused_action_for_keys = Rc::clone(&focused_action);
+                    popup.connect_key_press_event(move |popover, event| {
+                        let key = event
+                            .keyval()
+                            .name()
+                            .map(|name| name.to_ascii_lowercase())
+                            .unwrap_or_default();
+                        let children = items_for_keys.children();
+                        if children.is_empty() {
+                            return gtk::glib::Propagation::Proceed;
+                        }
+                        let last = children.len() - 1;
+                        let index = focused_action_for_keys.get().min(last);
+                        match key.as_str() {
+                            "escape" => {
+                                popover.popdown();
+                                gtk::glib::Propagation::Stop
+                            }
+                            "return" | "kp_enter" | "space" => {
+                                if let Some(button) = children[index].downcast_ref::<gtk::Button>()
+                                {
+                                    button.clicked();
+                                }
+                                gtk::glib::Propagation::Stop
+                            }
+                            "down" | "tab" => {
+                                let next = (index + 1) % children.len();
+                                focused_action_for_keys.set(next);
+                                children[next].grab_focus();
+                                gtk::glib::Propagation::Stop
+                            }
+                            "up" | "iso_left_tab" => {
+                                let previous = if index == 0 { last } else { index - 1 };
+                                focused_action_for_keys.set(previous);
+                                children[previous].grab_focus();
+                                gtk::glib::Propagation::Stop
+                            }
+                            _ => gtk::glib::Propagation::Proceed,
+                        }
+                    });
                     popup.add(&items);
                     browser.borrow_mut().main_menu = Some(popup.clone());
                     popup.show_all();
                     popup.popup();
+                    if let Some(button) = first_action {
+                        focused_action.set(0);
+                        button.grab_focus();
+                    }
                 }
             }
         }
