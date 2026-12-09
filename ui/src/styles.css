@@ -13,6 +13,7 @@
 .sidebar-heading { min-height:32px; display:flex; align-items:center; gap:3px; padding:0 2px 8px; border-bottom:1px solid var(--border-hairline); font-weight:600; }
 .sidebar-heading > span { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .native-sidebar .tab-list { min-height:0; }
+.native-sidebar button,.native-toolbar button,.settings-page button { transition:background-color 140ms ease,color 140ms ease,box-shadow 140ms ease; }
 @media (max-width:100px) {
   .native-sidebar { padding:8px 4px; overflow:hidden; }
   .native-sidebar .sidebar-heading { flex-direction:column; flex-shrink:0; }

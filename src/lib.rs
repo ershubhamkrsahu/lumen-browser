@@ -19,6 +19,8 @@ pub struct Preferences {
     pub sidebar_side: String,
     #[serde(default)]
     pub sidebar_collapsed: bool,
+    #[serde(default)]
+    pub sidebar_hover: bool,
     #[serde(default = "default_density")]
     pub density: String,
 }
@@ -53,6 +55,7 @@ impl Default for Preferences {
             layout: default_layout(),
             sidebar_side: default_sidebar_side(),
             sidebar_collapsed: false,
+            sidebar_hover: false,
             density: default_density(),
         }
     }

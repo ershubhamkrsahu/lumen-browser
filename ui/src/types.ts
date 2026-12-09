@@ -26,6 +26,7 @@ export interface BrowserState {
   isLoading: boolean;
   isPrivate: boolean;
   sidebarCollapsed: boolean;
+  sidebarHover?: boolean;
   layout: LayoutMode;
   theme: Theme;
   accent: string;

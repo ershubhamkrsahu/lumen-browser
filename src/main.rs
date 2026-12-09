@@ -1765,6 +1765,34 @@ fn install_react_chrome(
     let shell_views = Rc::new(RefCell::new(Vec::<WebView>::new()));
     let toolbar = build_shell_view(browser, &toolbar_host, "toolbar", Rc::clone(&shell_views));
     let sidebar = build_shell_view(browser, &sidebar_host, "sidebar", Rc::clone(&shell_views));
+    let hover_target = Rc::new(std::cell::Cell::new(false));
+    let target = hover_target.clone();
+    sidebar.webview().connect_enter_notify_event(move |_, _| {
+        target.set(true);
+        gtk::glib::Propagation::Proceed
+    });
+    let target = hover_target.clone();
+    sidebar.webview().connect_leave_notify_event(move |_, _| {
+        target.set(false);
+        gtk::glib::Propagation::Proceed
+    });
+    let weak_browser = Rc::downgrade(browser);
+    let host = sidebar_host.downgrade();
+    gtk::glib::timeout_add_local(Duration::from_millis(16), move || {
+        let (Some(app), Some(host)) = (weak_browser.upgrade(), host.upgrade()) else {
+            return gtk::glib::ControlFlow::Break;
+        };
+        let app = app.borrow();
+        let expanded = !app.preferences.sidebar_collapsed || (app.preferences.sidebar_hover && hover_target.get());
+        let target = if expanded { 240 } else { 52 };
+        let current = host.width_request();
+        if current != target {
+            let animated = gtk::Settings::default().is_some_and(|s| s.is_gtk_enable_animations());
+            let next = if animated && (target-current).abs() > 2 { current + ((target-current) as f64 * 0.25).round() as i32 } else { target };
+            host.set_size_request(next, -1);
+        }
+        gtk::glib::ControlFlow::Continue
+    });
     let settings = build_shell_view(browser, &settings_host, "settings", Rc::clone(&shell_views));
     settings_host.hide();
     shell_views.borrow_mut().push(toolbar);
@@ -1947,6 +1975,7 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
                         .as_bool()
                         .map(|v| app.preferences.sidebar_collapsed = v)
                         .is_some(),
+                    "sidebarHover" => value.as_bool().map(|v| app.preferences.sidebar_hover = v).is_some(),
                     "density" => value
                         .as_str()
                         .filter(|v| matches!(*v, "compact" | "comfortable"))
@@ -1988,6 +2017,7 @@ fn shell_state(browser: &Browser) -> serde_json::Value {
         "activeWorkspaceId":"default", "canBack":browser.tabs.iter().find(|t| Some(t.id)==browser.active_id).and_then(|t| t.view.as_ref()).is_some_and(|v| v.webview().can_go_back()), "canForward":browser.tabs.iter().find(|t| Some(t.id)==browser.active_id).and_then(|t| t.view.as_ref()).is_some_and(|v| v.webview().can_go_forward()),
         "isLoading": browser.status.text().contains("Loading"), "isPrivate": browser.private_mode,
         "sidebarCollapsed":browser.preferences.sidebar_collapsed,
+        "sidebarHover":browser.preferences.sidebar_hover,
         "layout":browser.preferences.layout,
         "theme":browser.preferences.theme,
         "accent":browser.preferences.accent,
