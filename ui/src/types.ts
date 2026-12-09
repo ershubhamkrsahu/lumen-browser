@@ -10,6 +10,7 @@ export interface BrowserTab {
   workspaceId: string;
   active?: boolean;
   pinned?: boolean;
+  group?: string | null;
   status?: TabStatus;
   loading?: boolean;
   memoryMiB?: number;
@@ -44,6 +45,8 @@ export type BrowserCommand =
   | { type: 'navigate'; url: string }
   | { type: 'createTab'; url?: string }
   | { type: 'closeTab'; id: string }
+  | { type: 'togglePinned'; id: string }
+  | { type: 'setTabGroup'; id: string; name: string | null }
   | { type: 'activateTab'; id: string }
   | { type: 'reload'; id: string }
   | { type: 'back'; id: string }

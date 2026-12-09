@@ -62,8 +62,43 @@ fn session_round_trip_preserves_unsaved_state() {
     let mut s = SessionState::new("lumen://fixture");
     s.tabs[0].scroll_y = 480;
     s.tabs[0].form_state = "unsaved".into();
+    s.tabs[0].pinned = true;
+    s.tabs[0].group = Some("Research".into());
     let restored = decode_session(&encode_session(&s).unwrap()).unwrap();
     assert_eq!(restored, s);
+}
+
+#[test]
+fn older_sessions_default_tab_organization_metadata() {
+    let old = r#"{"active":0,"next_id":2,"tabs":[{"id":1,"title":"A","url":"https://example.com","scroll_y":0,"form_state":"","residency":"Live","last_used":0}]}"#;
+    let restored = decode_session(old).unwrap();
+    assert!(!restored.tabs[0].pinned);
+    assert_eq!(restored.tabs[0].group, None);
+}
+
+#[test]
+fn tab_group_names_are_trimmed_and_bounded() {
+    assert_eq!(
+        lumen_browser::normalize_tab_group(Some("  Reading  ".into())).unwrap(),
+        Some("Reading".into())
+    );
+    assert_eq!(
+        lumen_browser::normalize_tab_group(Some("  ".into())).unwrap(),
+        None
+    );
+    assert!(lumen_browser::normalize_tab_group(Some("x".repeat(33))).is_err());
+    assert!(lumen_browser::normalize_tab_group(Some("bad\nname".into())).is_err());
+}
+
+#[test]
+fn assigning_a_group_unpins_tab_and_clearing_removes_group() {
+    let mut tab = SessionState::new("https://example.com").tabs.remove(0);
+    tab.pinned = true;
+    lumen_browser::assign_tab_group(&mut tab, Some("Reading".into())).unwrap();
+    assert!(!tab.pinned);
+    assert_eq!(tab.group.as_deref(), Some("Reading"));
+    lumen_browser::assign_tab_group(&mut tab, None).unwrap();
+    assert_eq!(tab.group, None);
 }
 
 #[test]
@@ -113,6 +148,8 @@ fn lru_policy_keeps_active_and_dirty_tabs() {
             form_state: String::new(),
             residency: TabResidency::Live,
             last_used: 30,
+            pinned: false,
+            group: None,
         },
         TabState {
             id: 2,
@@ -122,6 +159,8 @@ fn lru_policy_keeps_active_and_dirty_tabs() {
             form_state: String::new(),
             residency: TabResidency::Live,
             last_used: 10,
+            pinned: false,
+            group: None,
         },
         TabState {
             id: 3,
@@ -131,6 +170,8 @@ fn lru_policy_keeps_active_and_dirty_tabs() {
             form_state: "dirty".into(),
             residency: TabResidency::Live,
             last_used: 1,
+            pinned: false,
+            group: None,
         },
         TabState {
             id: 4,
@@ -140,6 +181,8 @@ fn lru_policy_keeps_active_and_dirty_tabs() {
             form_state: String::new(),
             residency: TabResidency::Live,
             last_used: 20,
+            pinned: false,
+            group: None,
         },
     ];
     assert_eq!(choose_lru_victim(&tabs, 1, 1), Some(2));
@@ -157,6 +200,8 @@ fn lru_policy_does_not_evict_when_switching_within_cap() {
         form_state: String::new(),
         residency: TabResidency::Live,
         last_used: 1,
+        pinned: false,
+        group: None,
     });
     assert_eq!(choose_lru_victim(&tabs, 1, 1), None);
 }

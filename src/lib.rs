@@ -127,6 +127,31 @@ pub struct TabState {
     pub residency: TabResidency,
     #[serde(default)]
     pub last_used: u64,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub group: Option<String>,
+}
+
+pub fn normalize_tab_group(name: Option<String>) -> Result<Option<String>, &'static str> {
+    let group = name
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    if group
+        .as_ref()
+        .is_some_and(|value| value.chars().count() > 32 || value.chars().any(char::is_control))
+    {
+        return Err("group name must contain at most 32 printable characters");
+    }
+    Ok(group)
+}
+
+pub fn assign_tab_group(tab: &mut TabState, name: Option<String>) -> Result<(), &'static str> {
+    tab.group = normalize_tab_group(name)?;
+    if tab.group.is_some() {
+        tab.pinned = false;
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -201,6 +226,8 @@ impl SessionState {
                 form_state: String::new(),
                 residency: TabResidency::Live,
                 last_used: 0,
+                pinned: false,
+                group: None,
             }],
         }
     }
@@ -216,6 +243,8 @@ impl SessionState {
             form_state: String::new(),
             residency: TabResidency::Live,
             last_used: 0,
+            pinned: false,
+            group: None,
         });
         self.active = self.tabs.len() - 1;
         self.active

@@ -30,6 +30,16 @@ export class MockBridge implements BrowserBridge {
         if (!this.state.tabs.some((tab) => tab.active)) this.state.tabs[0].active = true;
         break;
       }
+      case 'togglePinned': {
+        const tab = this.state.tabs.find((candidate) => candidate.id === command.id);
+        if (tab) tab.pinned = !tab.pinned;
+        break;
+      }
+      case 'setTabGroup': {
+        const tab = this.state.tabs.find((candidate) => candidate.id === command.id);
+        if (tab) tab.group = command.name;
+        break;
+      }
       case 'createTab': {
         const id = `tab-${Date.now()}`; this.state.tabs = this.state.tabs.map((tab) => ({ ...tab, active: false }));
         this.state.tabs.push({ id, title: 'New tab', host: 'duckduckgo.com', url: command.url ?? 'https://duckduckgo.com', workspaceId: this.state.activeWorkspaceId, active: true }); break;

@@ -2,8 +2,8 @@ use gtk::atk::prelude::*;
 use gtk::prelude::*;
 mod bridge;
 use lumen_browser::{
-    choose_lru_victim, normalize_address, save_data_atomic, Bookmark, HistoryEntry, PersistentData,
-    Preferences, SessionState, TabResidency, TabState,
+    assign_tab_group, choose_lru_victim, normalize_address, save_data_atomic, Bookmark,
+    HistoryEntry, PersistentData, Preferences, SessionState, TabResidency, TabState,
 };
 use std::{
     borrow::Cow,
@@ -1966,6 +1966,8 @@ fn add_tab(browser: &Rc<RefCell<Browser>>, url: String) {
         form_state: String::new(),
         residency: TabResidency::Live,
         last_used: 0,
+        pinned: false,
+        group: None,
     };
     {
         let mut app = browser.borrow_mut();
@@ -2531,6 +2533,8 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
             }
         }
         bridge::BrowserCommand::CloseTab { id } => close_tab(browser, id),
+        bridge::BrowserCommand::TogglePinned { id } => toggle_tab_pinned(browser, id),
+        bridge::BrowserCommand::SetTabGroup { id, name } => set_tab_group(browser, id, name),
         bridge::BrowserCommand::ActivateTab { id } => switch_tab(browser, id),
         bridge::BrowserCommand::Reload { id } => with_tab(browser, id, |tab| {
             if let Some(view) = tab.view.as_ref() {
@@ -2764,6 +2768,7 @@ fn shell_state(browser: &Browser) -> serde_json::Value {
         "tabs": browser.tabs.iter().map(|tab| serde_json::json!({
             "id": tab.id.to_string(), "title": tab.state.title, "host": tab.state.url,
             "url": tab.state.url, "workspaceId": "default", "active": browser.active_id == Some(tab.id),
+            "pinned": tab.state.pinned, "group": tab.state.group,
             "loading": browser.status.text().contains("Loading")
         })).collect::<Vec<_>>(),
         "workspaces": [{"id":"default","name":"Research","color":"#6366F1"}],
@@ -3389,6 +3394,8 @@ fn build_view(browser: &Rc<RefCell<Browser>>, id: u64, url: &str, content: &gtk:
                             add_tab(&app_for_ipc, url.unwrap_or_else(|| new_tab_url(&app_for_ipc)));
                         }
                         bridge::BrowserCommand::CloseTab { id } => close_tab(&app_for_ipc, id),
+                        bridge::BrowserCommand::TogglePinned { id } => toggle_tab_pinned(&app_for_ipc, id),
+                        bridge::BrowserCommand::SetTabGroup { id, name } => set_tab_group(&app_for_ipc, id, name),
                         bridge::BrowserCommand::ActivateTab { id } => switch_tab(&app_for_ipc, id),
                         bridge::BrowserCommand::Reload { id } => with_tab(&app_for_ipc, id, |tab| {
                             if let Some(view) = tab.view.as_ref() { let _ = view.reload(); }
@@ -3773,6 +3780,42 @@ fn close_tab(browser: &Rc<RefCell<Browser>>, id: u64) {
         drop(app);
         switch_tab(browser, replacement);
     }
+}
+
+fn toggle_tab_pinned(browser: &Rc<RefCell<Browser>>, id: u64) {
+    {
+        let mut app = browser.borrow_mut();
+        let Some(tab) = app.tabs.iter_mut().find(|tab| tab.id == id) else {
+            return;
+        };
+        tab.state.pinned = !tab.state.pinned;
+        let state = tab.state.clone();
+        if let Some(saved) = app.session.tabs.iter_mut().find(|saved| saved.id == id) {
+            *saved = state;
+        }
+        persist_session(&app);
+    }
+    notify_shell(browser);
+}
+
+fn set_tab_group(browser: &Rc<RefCell<Browser>>, id: u64, name: Option<String>) {
+    {
+        let mut app = browser.borrow_mut();
+        let Some(tab) = app.tabs.iter_mut().find(|tab| tab.id == id) else {
+            return;
+        };
+        if assign_tab_group(&mut tab.state, name).is_err() {
+            app.status
+                .set_text("Group names must be 1–32 printable characters");
+            return;
+        }
+        let state = tab.state.clone();
+        if let Some(saved) = app.session.tabs.iter_mut().find(|saved| saved.id == id) {
+            *saved = state;
+        }
+        persist_session(&app);
+    }
+    notify_shell(browser);
 }
 fn with_active(browser: &Rc<RefCell<Browser>>, action: impl FnOnce(&Tab)) {
     let app = browser.borrow();

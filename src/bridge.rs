@@ -16,6 +16,15 @@ pub enum BrowserCommand {
         #[serde(deserialize_with = "tab_id")]
         id: u64,
     },
+    TogglePinned {
+        #[serde(deserialize_with = "tab_id")]
+        id: u64,
+    },
+    SetTabGroup {
+        #[serde(deserialize_with = "tab_id")]
+        id: u64,
+        name: Option<String>,
+    },
     ActivateTab {
         #[serde(deserialize_with = "tab_id")]
         id: u64,
