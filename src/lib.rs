@@ -48,6 +48,12 @@ pub struct Preferences {
     pub corner_bottom_right: bool,
     #[serde(default = "default_restore_tabs")]
     pub restore_tabs: bool,
+    #[serde(default)]
+    pub home_wallpaper: String,
+    #[serde(default = "default_true")]
+    pub home_show_favorites: bool,
+    #[serde(default = "default_true")]
+    pub home_show_history: bool,
 }
 
 fn default_zoom() -> f64 {
@@ -90,6 +96,9 @@ fn default_corner_top_right() -> bool {
 fn default_restore_tabs() -> bool {
     true
 }
+fn default_true() -> bool {
+    true
+}
 
 impl Default for Preferences {
     fn default() -> Self {
@@ -115,6 +124,9 @@ impl Default for Preferences {
             corner_bottom_left: false,
             corner_bottom_right: false,
             restore_tabs: default_restore_tabs(),
+            home_wallpaper: String::new(),
+            home_show_favorites: default_true(),
+            home_show_history: default_true(),
         }
     }
 }
@@ -399,6 +411,9 @@ mod preference_tests {
         assert!(!data.preferences.corner_bottom_left);
         assert!(!data.preferences.corner_bottom_right);
         assert!(data.preferences.restore_tabs);
+        assert_eq!(data.preferences.home_wallpaper, "");
+        assert!(data.preferences.home_show_favorites);
+        assert!(data.preferences.home_show_history);
     }
 
     #[test]
@@ -419,6 +434,9 @@ mod preference_tests {
         data.preferences.corner_top_left = false;
         data.preferences.corner_bottom_right = true;
         data.preferences.restore_tabs = false;
+        data.preferences.home_wallpaper = "preset:nordic-mist.jpg".into();
+        data.preferences.home_show_favorites = false;
+        data.preferences.home_show_history = false;
 
         let saved = encode_data(&data).expect("serialize profile");
         let restored = decode_data(&saved).expect("restore profile");
@@ -439,6 +457,9 @@ mod preference_tests {
         assert!(!restored.preferences.corner_bottom_left);
         assert!(restored.preferences.corner_bottom_right);
         assert!(!restored.preferences.restore_tabs);
+        assert_eq!(restored.preferences.home_wallpaper, "preset:nordic-mist.jpg");
+        assert!(!restored.preferences.home_show_favorites);
+        assert!(!restored.preferences.home_show_history);
     }
 }
 

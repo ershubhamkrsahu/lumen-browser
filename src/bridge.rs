@@ -90,6 +90,10 @@ pub enum BrowserCommand {
         key: String,
         value: serde_json::Value,
     },
+    ChooseWallpaper,
+    RemoveCustomWallpaper {
+        name: String,
+    },
 }
 
 fn tab_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
@@ -156,5 +160,19 @@ mod tests {
             let body = format!(r#"{{"kind":"browser-command","command":{{"type":"{action}"}}}}"#);
             assert!(parse_trusted(&body, Some("lumen-shell")).is_some());
         }
+    }
+
+    #[test]
+    fn accepts_wallpaper_commands() {
+        let choose = r#"{"kind":"browser-command","command":{"type":"chooseWallpaper"}}"#;
+        assert!(matches!(
+            parse_trusted(choose, Some("lumen-shell")),
+            Some(BrowserCommand::ChooseWallpaper)
+        ));
+        let remove = r#"{"kind":"browser-command","command":{"type":"removeCustomWallpaper","name":"custom-1.jpg"}}"#;
+        assert!(matches!(
+            parse_trusted(remove, Some("lumen-shell")),
+            Some(BrowserCommand::RemoveCustomWallpaper { .. })
+        ));
     }
 }

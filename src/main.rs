@@ -1448,6 +1448,8 @@ fn toggle_bookmark(browser: &Rc<RefCell<Browser>>) {
         app.status.set_text("Bookmarked");
     }
     persist_session(&app);
+    drop(app);
+    reload_home_tabs(browser);
 }
 
 fn reopen_closed_tab(browser: &Rc<RefCell<Browser>>) {
@@ -3053,6 +3055,175 @@ fn ui_asset_root() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui/dist"))
 }
 
+fn safe_wallpaper_filename(name: &str) -> Option<&str> {
+    if name.is_empty()
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains("..")
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return None;
+    }
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".jpg")
+        || lower.ends_with(".jpeg")
+        || lower.ends_with(".png")
+        || lower.ends_with(".webp")
+    {
+        Some(name)
+    } else {
+        None
+    }
+}
+
+fn is_valid_wallpaper_value(value: &str) -> bool {
+    if value.is_empty() {
+        return true;
+    }
+    if let Some(name) = value.strip_prefix("preset:") {
+        return safe_wallpaper_filename(name).is_some();
+    }
+    if let Some(name) = value.strip_prefix("custom:") {
+        return safe_wallpaper_filename(name).is_some();
+    }
+    false
+}
+
+fn image_mime_for_path(relative: &str) -> &'static str {
+    match relative.rsplit('.').next().map(|s| s.to_ascii_lowercase()).as_deref() {
+        Some("html") => "text/html; charset=utf-8",
+        Some("js") => "text/javascript; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        _ => "application/octet-stream",
+    }
+}
+
+fn custom_wallpapers_dir() -> PathBuf {
+    data_path()
+        .parent()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+        .join("wallpapers")
+}
+
+fn list_custom_wallpapers() -> Vec<String> {
+    let dir = custom_wallpapers_dir();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut items: Vec<String> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            if !path.is_file() {
+                return None;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if safe_wallpaper_filename(&name).is_some() {
+                Some(name)
+            } else {
+                None
+            }
+        })
+        .collect();
+    items.sort();
+    items.reverse();
+    items
+}
+
+fn reload_home_tabs(browser: &Rc<RefCell<Browser>>) {
+    let app = browser.borrow();
+    for tab in &app.tabs {
+        if tab.state.url == lumen_browser::HOME_PAGE_URL || tab.state.url == "lumen://home/" {
+            if let Some(view) = tab.view.as_ref() {
+                let _ = view.reload();
+            }
+        }
+    }
+}
+
+fn choose_custom_wallpaper(browser: &Rc<RefCell<Browser>>) {
+    let parent = browser.borrow().gtk_window.clone();
+    let dialog = gtk::FileChooserDialog::with_buttons(
+        Some("Choose Home Page Wallpaper"),
+        parent.as_ref(),
+        gtk::FileChooserAction::Open,
+        &[
+            ("Cancel", gtk::ResponseType::Cancel),
+            ("Open", gtk::ResponseType::Accept),
+        ],
+    );
+    let filter = gtk::FileFilter::new();
+    filter.set_name(Some("Images (PNG, JPEG, WebP)"));
+    filter.add_mime_type("image/png");
+    filter.add_mime_type("image/jpeg");
+    filter.add_mime_type("image/webp");
+    filter.add_pattern("*.png");
+    filter.add_pattern("*.jpg");
+    filter.add_pattern("*.jpeg");
+    filter.add_pattern("*.webp");
+    dialog.add_filter(filter);
+    let chosen = if dialog.run() == gtk::ResponseType::Accept {
+        dialog.filename()
+    } else {
+        None
+    };
+    unsafe {
+        dialog.destroy();
+    }
+    let Some(source) = chosen else {
+        return;
+    };
+    let ext = source
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .filter(|e| matches!(e.as_str(), "png" | "jpg" | "jpeg" | "webp"))
+        .unwrap_or_else(|| "jpg".to_string());
+    let dir = custom_wallpapers_dir();
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(1);
+    let dest_name = format!("custom-{stamp}.{ext}");
+    let dest = dir.join(&dest_name);
+    if std::fs::copy(&source, &dest).is_err() {
+        return;
+    }
+    {
+        let mut app = browser.borrow_mut();
+        app.preferences.home_wallpaper = format!("custom:{dest_name}");
+        persist_session(&app);
+    }
+    reload_home_tabs(browser);
+}
+
+fn remove_custom_wallpaper(browser: &Rc<RefCell<Browser>>, name: &str) {
+    let Some(safe_name) = safe_wallpaper_filename(name).map(str::to_string) else {
+        return;
+    };
+    let path = custom_wallpapers_dir().join(&safe_name);
+    let _ = std::fs::remove_file(path);
+    {
+        let mut app = browser.borrow_mut();
+        let target = format!("custom:{safe_name}");
+        if app.preferences.home_wallpaper == target {
+            app.preferences.home_wallpaper.clear();
+        }
+        persist_session(&app);
+    }
+    reload_home_tabs(browser);
+}
+
 fn build_shell_view(
     browser: &Rc<RefCell<Browser>>,
     host: &gtk::Box,
@@ -3078,15 +3249,16 @@ fn build_shell_view(
             } else {
                 relative
             };
-            let path = ui_asset_root().join(&relative);
-            let body = std::fs::read(path).unwrap_or_default();
-            let mime = match relative.rsplit('.').next() {
-                Some("html") => "text/html; charset=utf-8",
-                Some("js") => "text/javascript; charset=utf-8",
-                Some("css") => "text/css; charset=utf-8",
-                Some("svg") => "image/svg+xml",
-                _ => "application/octet-stream",
+            let path = if let Some(name) = relative
+                .strip_prefix("custom-wallpapers/")
+                .and_then(safe_wallpaper_filename)
+            {
+                custom_wallpapers_dir().join(name)
+            } else {
+                ui_asset_root().join(&relative)
             };
+            let body = std::fs::read(path).unwrap_or_default();
+            let mime = image_mime_for_path(&relative);
             wry::http::Response::builder()
                 .status(if body.is_empty() { 404 } else { 200 })
                 .header("Content-Type", mime)
@@ -3367,6 +3539,10 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
         bridge::BrowserCommand::DismissDownload { id } => dismiss_download(browser, id),
         bridge::BrowserCommand::OpenDownloadedFile { id } => open_download(browser, id),
         bridge::BrowserCommand::ShowDownloadFolder { id } => show_download_folder(browser, id),
+        bridge::BrowserCommand::ChooseWallpaper => choose_custom_wallpaper(browser),
+        bridge::BrowserCommand::RemoveCustomWallpaper { name } => {
+            remove_custom_wallpaper(browser, &name)
+        }
         bridge::BrowserCommand::SetPreference { key, value } => {
             let changed = {
                 let mut app = browser.borrow_mut();
@@ -3478,6 +3654,20 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
                         .as_bool()
                         .map(|v| app.preferences.restore_tabs = v)
                         .is_some(),
+                    "homeWallpaper" => value
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|v| is_valid_wallpaper_value(v))
+                        .map(|v| app.preferences.home_wallpaper = v.to_string())
+                        .is_some(),
+                    "homeShowFavorites" => value
+                        .as_bool()
+                        .map(|v| app.preferences.home_show_favorites = v)
+                        .is_some(),
+                    "homeShowHistory" => value
+                        .as_bool()
+                        .map(|v| app.preferences.home_show_history = v)
+                        .is_some(),
                     _ => false,
                 };
                 if changed {
@@ -3498,6 +3688,17 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
                         apply_native_widget_theme(menu, &app.preferences);
                     }
                 }
+                if matches!(
+                    key.as_str(),
+                    "theme"
+                        | "accent"
+                        | "searchProvider"
+                        | "homeWallpaper"
+                        | "homeShowFavorites"
+                        | "homeShowHistory"
+                ) {
+                    reload_home_tabs(browser);
+                }
                 eprintln!("PREFERENCE_CHANGED");
             }
         }
@@ -3505,47 +3706,105 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
 }
 
 fn shell_state(browser: &Browser) -> serde_json::Value {
+    let tabs: Vec<_> = browser
+        .tabs
+        .iter()
+        .map(|tab| {
+            serde_json::json!({
+                "id": tab.id.to_string(),
+                "title": tab.state.title,
+                "host": tab.state.url,
+                "url": tab.state.url,
+                "workspaceId": "default",
+                "active": browser.active_id == Some(tab.id),
+                "pinned": tab.state.pinned,
+                "group": tab.state.group,
+                "loading": browser.status.text().contains("Loading")
+            })
+        })
+        .collect();
+    let downloads: Vec<_> = browser
+        .downloads
+        .iter()
+        .map(|download| {
+            let progress = download.total.map(|total| {
+                if total == 0 {
+                    0.0
+                } else {
+                    (download.received as f64 / total as f64).clamp(0.0, 1.0)
+                }
+            });
+            let bytes = if let Some(total) = download.total {
+                format!(
+                    "{} / {}",
+                    format_bytes(download.received),
+                    format_bytes(total)
+                )
+            } else {
+                format!("{} received", format_bytes(download.received))
+            };
+            serde_json::json!({
+                "id": download.id.to_string(),
+                "name": download.name,
+                "progress": progress,
+                "bytes": bytes,
+                "done": download.status == "complete",
+                "status": download.status,
+                "error": download.error
+            })
+        })
+        .collect();
+    let can_back = browser
+        .tabs
+        .iter()
+        .find(|t| Some(t.id) == browser.active_id)
+        .and_then(|t| t.view.as_ref())
+        .is_some_and(|v| v.webview().can_go_back());
+    let can_forward = browser
+        .tabs
+        .iter()
+        .find(|t| Some(t.id) == browser.active_id)
+        .and_then(|t| t.view.as_ref())
+        .is_some_and(|v| v.webview().can_go_forward());
+    let is_loading = browser.status.text().contains("Loading");
+    let custom_wallpapers = list_custom_wallpapers();
     serde_json::json!({
-        "tabs": browser.tabs.iter().map(|tab| serde_json::json!({
-            "id": tab.id.to_string(), "title": tab.state.title, "host": tab.state.url,
-            "url": tab.state.url, "workspaceId": "default", "active": browser.active_id == Some(tab.id),
-            "pinned": tab.state.pinned, "group": tab.state.group,
-            "loading": browser.status.text().contains("Loading")
-        })).collect::<Vec<_>>(),
-        "workspaces": [{"id":"default","name":"Research","color":"#6366F1"}],
-        "activeWorkspaceId":"default", "canBack":browser.tabs.iter().find(|t| Some(t.id)==browser.active_id).and_then(|t| t.view.as_ref()).is_some_and(|v| v.webview().can_go_back()), "canForward":browser.tabs.iter().find(|t| Some(t.id)==browser.active_id).and_then(|t| t.view.as_ref()).is_some_and(|v| v.webview().can_go_forward()),
-        "isLoading": browser.status.text().contains("Loading"), "isPrivate": browser.private_mode,
-        "sidebarCollapsed":browser.preferences.sidebar_collapsed,
-        "sidebarRevealed":browser.sidebar_revealed,
-        "sidebarHover":browser.preferences.sidebar_hover,
-        "sidebarWidth":browser.preferences.sidebar_width,
-        "addressHover":browser.preferences.address_hover,
-        "minimalChrome":browser.preferences.minimal_chrome,
-        "toolbarRevealed":browser.toolbar_revealed,
-        "cornerRadius":browser.preferences.corner_radius,
-        "cornerTopLeft":browser.preferences.corner_top_left,
-        "cornerTopRight":browser.preferences.corner_top_right,
-        "cornerBottomLeft":browser.preferences.corner_bottom_left,
-        "cornerBottomRight":browser.preferences.corner_bottom_right,
-        "transparency":browser.preferences.transparency,
-        "layout":browser.preferences.layout,
-        "theme":browser.preferences.theme,
-        "accent":browser.preferences.accent,
-        "sidebarSide":browser.preferences.sidebar_side,
-        "density":browser.preferences.density,
-        "textSize":browser.preferences.text_size,
-        "searchProvider":browser.search_provider,
-        "restoreTabs":browser.preferences.restore_tabs,
+        "tabs": tabs,
+        "workspaces": [{"id": "default", "name": "Research", "color": "#6366F1"}],
+        "activeWorkspaceId": "default",
+        "canBack": can_back,
+        "canForward": can_forward,
+        "isLoading": is_loading,
+        "isPrivate": browser.private_mode,
+        "sidebarCollapsed": browser.preferences.sidebar_collapsed,
+        "sidebarRevealed": browser.sidebar_revealed,
+        "sidebarHover": browser.preferences.sidebar_hover,
+        "sidebarWidth": browser.preferences.sidebar_width,
+        "addressHover": browser.preferences.address_hover,
+        "minimalChrome": browser.preferences.minimal_chrome,
+        "toolbarRevealed": browser.toolbar_revealed,
+        "cornerRadius": browser.preferences.corner_radius,
+        "cornerTopLeft": browser.preferences.corner_top_left,
+        "cornerTopRight": browser.preferences.corner_top_right,
+        "cornerBottomLeft": browser.preferences.corner_bottom_left,
+        "cornerBottomRight": browser.preferences.corner_bottom_right,
+        "transparency": browser.preferences.transparency,
+        "layout": browser.preferences.layout,
+        "theme": browser.preferences.theme,
+        "accent": browser.preferences.accent,
+        "sidebarSide": browser.preferences.sidebar_side,
+        "density": browser.preferences.density,
+        "textSize": browser.preferences.text_size,
+        "searchProvider": browser.search_provider,
+        "restoreTabs": browser.preferences.restore_tabs,
+        "homeWallpaper": browser.preferences.home_wallpaper,
+        "homeShowFavorites": browser.preferences.home_show_favorites,
+        "homeShowHistory": browser.preferences.home_show_history,
+        "customWallpapers": custom_wallpapers,
         "settingsOpen": browser.settings_open,
-        "downloads":browser.downloads.iter().map(|download| serde_json::json!({
-            "id": download.id.to_string(), "name": download.name,
-            "progress": download.total.map(|total| if total == 0 { 0.0 } else { (download.received as f64 / total as f64).clamp(0.0, 1.0) }),
-            "bytes": if let Some(total) = download.total { format!("{} / {}", format_bytes(download.received), format_bytes(total)) } else { format!("{} received", format_bytes(download.received)) },
-            "done": download.status == "complete", "status": download.status,
-            "error": download.error
-        })).collect::<Vec<_>>(),
+        "downloads": downloads,
         "recentlyClosedCount": browser.closed_tabs.len(),
-        "engine":{"trackerCount":null,"sandbox":true,"memoryMiB":null}
+        "engine": {"trackerCount": null, "sandbox": true, "memoryMiB": null}
     })
 }
 
@@ -4141,15 +4400,49 @@ fn search_engine_name(provider: &str) -> &'static str {
     }
 }
 
+fn home_wallpaper_path(spec: &str) -> Option<String> {
+    if let Some(name) = spec.strip_prefix("preset:").and_then(safe_wallpaper_filename) {
+        return Some(format!("wallpapers/{name}"));
+    }
+    if let Some(name) = spec.strip_prefix("custom:").and_then(safe_wallpaper_filename) {
+        return Some(format!("custom-wallpapers/{name}"));
+    }
+    None
+}
+
+fn display_host(url: &str) -> &str {
+    url.strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .or_else(|| url.strip_prefix("file://"))
+        .unwrap_or(url)
+        .split('/')
+        .next()
+        .unwrap_or(url)
+}
+
 fn render_home_page(browser: &Rc<RefCell<Browser>>) -> String {
-    let (theme, accent, provider, bookmarks, is_private) = {
+    let (
+        theme,
+        accent,
+        provider,
+        bookmarks,
+        history,
+        is_private,
+        wallpaper,
+        show_favorites,
+        show_history,
+    ) = {
         let app = browser.borrow();
         (
             app.preferences.theme.clone(),
             app.preferences.accent.clone(),
             app.search_provider.clone(),
             app.bookmarks.clone(),
+            app.history.clone(),
             app.private_mode,
+            app.preferences.home_wallpaper.clone(),
+            app.preferences.home_show_favorites,
+            app.preferences.home_show_history,
         )
     };
     let engine_name = search_engine_name(&provider);
@@ -4158,48 +4451,123 @@ fn render_home_page(browser: &Rc<RefCell<Browser>>) -> String {
         "dark" => "theme-dark",
         _ => "theme-system",
     };
-    let mut links = Vec::<(String, String)>::new();
-    for bm in bookmarks.iter().take(6) {
-        if allowed_navigation(&bm.url) {
-            let label = if bm.title.trim().is_empty() {
-                bm.url.clone()
-            } else {
-                bm.title.clone()
-            };
-            links.push((label, bm.url.clone()));
+    let wallpaper_url = home_wallpaper_path(&wallpaper);
+    let has_wallpaper = wallpaper_url.is_some();
+
+    let favorites_html = if show_favorites {
+        let mut links = Vec::<(String, String)>::new();
+        for bm in bookmarks.iter().take(8) {
+            if bm.url.starts_with("https://")
+                || bm.url.starts_with("http://")
+                || bm.url.starts_with("file://")
+            {
+                let label = if bm.title.trim().is_empty() {
+                    bm.url.clone()
+                } else {
+                    bm.title.clone()
+                };
+                links.push((label, bm.url.clone()));
+            }
         }
-    }
-    if links.is_empty() {
-        links.push((engine_name.to_string(), search_home_url(&provider)));
-        links.push(("GitHub".to_string(), "https://github.com/".to_string()));
-        links.push(("Docs.rs".to_string(), "https://docs.rs/".to_string()));
-        links.push(("Wikipedia".to_string(), "https://www.wikipedia.org/".to_string()));
-    }
-    let cards_html = links
-        .into_iter()
-        .map(|(title, url)| {
-            let host = url
-                .strip_prefix("https://")
-                .or_else(|| url.strip_prefix("http://"))
-                .unwrap_or(&url)
-                .split('/')
-                .next()
-                .unwrap_or(&url);
-            let initial = title
-                .chars()
-                .next()
-                .map(|c| c.to_ascii_uppercase().to_string())
-                .unwrap_or_else(|| "L".into());
-            format!(
-                r#"<a class="shortcut" href="{href}"><span class="shortcut-badge">{initial}</span><span class="shortcut-meta"><strong>{title}</strong><small>{host}</small></span></a>"#,
-                href = escape_html(&url),
-                initial = escape_html(&initial),
-                title = escape_html(&title),
-                host = escape_html(host),
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n        ");
+        let has_saved = !links.is_empty();
+        if !has_saved {
+            links.push((engine_name.to_string(), search_home_url(&provider)));
+            links.push(("GitHub".to_string(), "https://github.com/".to_string()));
+            links.push(("Docs.rs".to_string(), "https://docs.rs/".to_string()));
+            links.push(("Wikipedia".to_string(), "https://www.wikipedia.org/".to_string()));
+        }
+        let tiles = links
+            .into_iter()
+            .map(|(title, url)| {
+                let host = display_host(&url);
+                let initial = title
+                    .chars()
+                    .next()
+                    .map(|c| c.to_ascii_uppercase().to_string())
+                    .unwrap_or_else(|| "L".into());
+                format!(
+                    r#"<a class="fav-tile" href="{href}"><span class="fav-icon">{initial}</span><span class="fav-text"><strong>{title}</strong><small>{host}</small></span></a>"#,
+                    href = escape_html(&url),
+                    initial = escape_html(&initial),
+                    title = escape_html(&title),
+                    host = escape_html(host),
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n          ");
+        let hint = if has_saved {
+            ""
+        } else {
+            r#"<span class="section-hint">Ctrl+D to save a site</span>"#
+        };
+        format!(
+            r#"<section class="home-section" aria-label="Favourites">
+        <div class="section-head">
+          <h2>Favourites</h2>
+          {hint}
+        </div>
+        <div class="fav-grid">
+          {tiles}
+        </div>
+      </section>"#
+        )
+    } else {
+        String::new()
+    };
+
+    let history_html = if show_history {
+        let mut seen = std::collections::HashSet::new();
+        let mut items = Vec::<(String, String)>::new();
+        for entry in history.iter().rev() {
+            if !(entry.url.starts_with("https://")
+                || entry.url.starts_with("http://")
+                || entry.url.starts_with("file://"))
+            {
+                continue;
+            }
+            if !seen.insert(entry.url.clone()) {
+                continue;
+            }
+            let title = if entry.title.trim().is_empty() {
+                display_host(&entry.url).to_string()
+            } else {
+                entry.title.clone()
+            };
+            items.push((title, entry.url.clone()));
+            if items.len() >= 6 {
+                break;
+            }
+        }
+        let body = if items.is_empty() {
+            r#"<div class="history-empty">No recent pages yet — sites you visit will appear here.</div>"#.to_string()
+        } else {
+            items
+                .into_iter()
+                .map(|(title, url)| {
+                    let host = display_host(&url);
+                    format!(
+                        r#"<a class="history-row" href="{href}"><span class="history-dot"></span><span class="history-title">{title}</span><span class="history-host">{host}</span><span class="history-chevron" aria-hidden="true">›</span></a>"#,
+                        href = escape_html(&url),
+                        title = escape_html(&title),
+                        host = escape_html(host),
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n          ")
+        };
+        format!(
+            r#"<section class="home-section" aria-label="History">
+        <div class="section-head">
+          <h2>History</h2>
+        </div>
+        <div class="glass-list">
+          {body}
+        </div>
+      </section>"#
+        )
+    } else {
+        String::new()
+    };
 
     let provider_json = serde_json::to_string(&provider).unwrap_or_else(|_| {
         serde_json::to_string(lumen_browser::DEFAULT_SEARCH_PROVIDER).unwrap()
@@ -4209,10 +4577,19 @@ fn render_home_page(browser: &Rc<RefCell<Browser>>) -> String {
     } else {
         "Lumen"
     };
+    let wallpaper_style = wallpaper_url
+        .as_deref()
+        .map(|u| format!("background-image: url('{}');", escape_html(u)))
+        .unwrap_or_default();
+    let root_classes = if has_wallpaper {
+        format!("{theme_class} has-wallpaper")
+    } else {
+        theme_class.to_string()
+    };
 
     format!(
         r#"<!doctype html>
-<html lang="en" class="{theme_class}" style="--accent: {accent};">
+<html lang="en" class="{root_classes}" style="--accent: {accent};">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -4220,106 +4597,152 @@ fn render_home_page(browser: &Rc<RefCell<Browser>>) -> String {
 <style>
   :root, .theme-dark {{
     color-scheme: dark;
-    --bg: #0c0d0f;
-    --surface: #15171b;
-    --surface-hover: #1d2026;
-    --border: rgba(255, 255, 255, 0.09);
-    --text: #f3f4f6;
-    --muted: #9aa1ac;
+    --bg: #0b0c10;
+    --glass: rgba(22, 24, 30, 0.72);
+    --glass-hover: rgba(34, 38, 48, 0.84);
+    --hairline: rgba(255, 255, 255, 0.11);
+    --specular: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    --text: #f5f5f7;
+    --muted: rgba(245, 245, 247, 0.56);
     --soft: color-mix(in srgb, var(--accent) 18%, transparent);
-    --ring: color-mix(in srgb, var(--accent) 55%, transparent);
+    --ring: color-mix(in srgb, var(--accent) 58%, transparent);
+    --scrim: radial-gradient(ellipse 80% 55% at 50% 18%, var(--soft), transparent 64%);
   }}
   .theme-light {{
     color-scheme: light;
-    --bg: #f4f5f7;
-    --surface: #ffffff;
-    --surface-hover: #eceef2;
-    --border: rgba(0, 0, 0, 0.09);
-    --text: #111318;
-    --muted: #5c6470;
+    --bg: #f5f5f7;
+    --glass: rgba(255, 255, 255, 0.76);
+    --glass-hover: rgba(255, 255, 255, 0.94);
+    --hairline: rgba(0, 0, 0, 0.09);
+    --specular: inset 0 1px 0 rgba(255, 255, 255, 0.7);
+    --text: #1d1d1f;
+    --muted: rgba(29, 29, 31, 0.56);
     --soft: color-mix(in srgb, var(--accent) 14%, transparent);
     --ring: color-mix(in srgb, var(--accent) 55%, transparent);
+    --scrim: radial-gradient(ellipse 80% 55% at 50% 18%, var(--soft), transparent 64%);
   }}
   @media (prefers-color-scheme: light) {{
-    .theme-system {{
+    .theme-system:not(.has-wallpaper) {{
       color-scheme: light;
-      --bg: #f4f5f7;
-      --surface: #ffffff;
-      --surface-hover: #eceef2;
-      --border: rgba(0, 0, 0, 0.09);
-      --text: #111318;
-      --muted: #5c6470;
+      --bg: #f5f5f7;
+      --glass: rgba(255, 255, 255, 0.76);
+      --glass-hover: rgba(255, 255, 255, 0.94);
+      --hairline: rgba(0, 0, 0, 0.09);
+      --specular: inset 0 1px 0 rgba(255, 255, 255, 0.7);
+      --text: #1d1d1f;
+      --muted: rgba(29, 29, 31, 0.56);
       --soft: color-mix(in srgb, var(--accent) 14%, transparent);
       --ring: color-mix(in srgb, var(--accent) 55%, transparent);
+      --scrim: radial-gradient(ellipse 80% 55% at 50% 18%, var(--soft), transparent 64%);
     }}
+  }}
+  .has-wallpaper {{
+    --glass: rgba(16, 18, 24, 0.54);
+    --glass-hover: rgba(24, 28, 36, 0.72);
+    --hairline: rgba(255, 255, 255, 0.16);
+    --specular: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+    --text: #f5f5f7;
+    --muted: rgba(245, 245, 247, 0.68);
+    --scrim: linear-gradient(180deg, rgba(8, 10, 14, 0.34) 0%, rgba(8, 10, 14, 0.48) 55%, rgba(8, 10, 14, 0.68) 100%);
   }}
   * {{ box-sizing: border-box; }}
   html, body {{
     margin: 0;
     min-height: 100%;
-    background: radial-gradient(circle at 50% 18%, var(--soft), transparent 48%), var(--bg);
+    background: var(--bg);
     color: var(--text);
-    font-family: Inter, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", Inter, "Segoe UI", sans-serif;
     -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
   }}
   body {{
-    display: grid;
-    place-items: center;
-    padding: 32px 20px;
+    position: relative;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    padding: 56px 24px 72px;
+  }}
+  .wallpaper {{
+    position: fixed;
+    inset: 0;
+    z-index: 0;
+    background-size: cover;
+    background-position: center;
+    background-repeat: no-repeat;
+  }}
+  .scrim {{
+    position: fixed;
+    inset: 0;
+    z-index: 1;
+    background: var(--scrim);
+    pointer-events: none;
   }}
   main {{
-    width: min(640px, 100%);
+    position: relative;
+    z-index: 2;
+    width: min(680px, 100%);
     display: flex;
     flex-direction: column;
-    align-items: center;
-    gap: 24px;
+    gap: 28px;
   }}
   .hero {{
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 8px;
+    gap: 10px;
     text-align: center;
   }}
   .eyebrow {{
-    padding: 4px 10px;
+    padding: 4px 11px;
     border-radius: 999px;
-    background: var(--soft);
-    color: var(--accent);
+    background: var(--glass);
+    border: 1px solid var(--hairline);
+    box-shadow: var(--specular);
+    backdrop-filter: blur(18px) saturate(160%);
+    color: var(--muted);
     font-size: 11px;
     font-weight: 600;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.09em;
     text-transform: uppercase;
   }}
   h1 {{
     margin: 0;
-    font-size: 32px;
-    font-weight: 600;
-    letter-spacing: -0.03em;
+    font-size: clamp(28px, 4vw, 38px);
+    font-weight: 500;
+    letter-spacing: -0.035em;
+    line-height: 1.1;
+  }}
+  .has-wallpaper h1 {{
+    text-shadow: 0 2px 18px rgba(0, 0, 0, 0.35);
   }}
   .search-form {{
     width: 100%;
     display: flex;
     align-items: center;
     gap: 10px;
-    padding: 6px 8px 6px 14px;
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 14px;
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.14);
+    padding: 7px 8px 7px 14px;
+    background: var(--glass);
+    border: 1px solid var(--hairline);
+    border-radius: 16px;
+    box-shadow: var(--specular), 0 18px 42px rgba(0, 0, 0, 0.22);
+    backdrop-filter: blur(28px) saturate(180%);
+    transition: border-color 180ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1), background-color 180ms ease;
   }}
   .search-form:focus-within {{
+    background: var(--glass-hover);
     border-color: var(--ring);
-    box-shadow: 0 0 0 3px var(--soft), 0 12px 32px rgba(0, 0, 0, 0.16);
+    box-shadow: var(--specular), 0 0 0 3px var(--soft), 0 20px 44px rgba(0, 0, 0, 0.26);
   }}
   .engine-pill {{
     flex: 0 0 auto;
-    padding: 4px 9px;
-    border-radius: 8px;
-    background: var(--soft);
+    padding: 5px 10px;
+    border-radius: 9px;
+    background: rgba(128, 134, 150, 0.16);
+    border: 1px solid var(--hairline);
     color: var(--text);
     font-size: 12px;
-    font-weight: 600;
+    font-weight: 500;
+    letter-spacing: -0.01em;
   }}
   .search-input {{
     flex: 1;
@@ -4331,42 +4754,73 @@ fn render_home_page(browser: &Rc<RefCell<Browser>>) -> String {
     color: var(--text);
     font-size: 15px;
     font-family: inherit;
+    letter-spacing: -0.01em;
   }}
   .search-input::placeholder {{ color: var(--muted); }}
   .search-submit {{
     height: 34px;
-    padding: 0 14px;
+    padding: 0 16px;
     border: 0;
-    border-radius: 9px;
+    border-radius: 10px;
     background: var(--accent);
     color: #fff;
     font-size: 13px;
     font-weight: 600;
     cursor: pointer;
+    transition: opacity 150ms ease, transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
   }}
-  .shortcuts {{
-    width: 100%;
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  .search-submit:hover {{ opacity: 0.92; }}
+  .search-submit:active {{ transform: scale(0.97); }}
+  .home-section {{
+    display: flex;
+    flex-direction: column;
     gap: 10px;
   }}
-  .shortcut {{
+  .section-head {{
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    padding: 0 4px;
+  }}
+  .section-head h2 {{
+    margin: 0;
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }}
+  .section-hint {{
+    color: var(--muted);
+    font-size: 11px;
+    opacity: 0.82;
+  }}
+  .fav-grid {{
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(154px, 1fr));
+    gap: 10px;
+  }}
+  .fav-tile {{
     display: flex;
     align-items: center;
     gap: 10px;
+    min-width: 0;
     padding: 10px 12px;
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 12px;
+    background: var(--glass);
+    border: 1px solid var(--hairline);
+    border-radius: 13px;
+    box-shadow: var(--specular);
+    backdrop-filter: blur(22px) saturate(160%);
     color: inherit;
     text-decoration: none;
-    transition: background-color 140ms ease, border-color 140ms ease;
+    transition: background-color 160ms ease, border-color 160ms ease, transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
   }}
-  .shortcut:hover {{
-    background: var(--surface-hover);
+  .fav-tile:hover {{
+    background: var(--glass-hover);
     border-color: var(--ring);
+    transform: translateY(-1px);
   }}
-  .shortcut-badge {{
+  .fav-icon {{
     display: grid;
     place-items: center;
     flex: 0 0 30px;
@@ -4375,31 +4829,103 @@ fn render_home_page(browser: &Rc<RefCell<Browser>>) -> String {
     border-radius: 8px;
     background: var(--soft);
     color: var(--accent);
-    font-weight: 600;
     font-size: 13px;
+    font-weight: 600;
   }}
-  .shortcut-meta {{
+  .fav-text {{
     min-width: 0;
     display: flex;
     flex-direction: column;
+    gap: 1px;
   }}
-  .shortcut-meta strong {{
+  .fav-text strong {{
     font-size: 13px;
     font-weight: 500;
+    letter-spacing: -0.01em;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }}
-  .shortcut-meta small {{
+  .fav-text small {{
     font-size: 11px;
     color: var(--muted);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }}
+  .glass-list {{
+    background: var(--glass);
+    border: 1px solid var(--hairline);
+    border-radius: 14px;
+    box-shadow: var(--specular);
+    backdrop-filter: blur(24px) saturate(160%);
+    overflow: hidden;
+  }}
+  .history-row {{
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 11px 14px;
+    color: inherit;
+    text-decoration: none;
+    border-top: 1px solid var(--hairline);
+    transition: background-color 140ms ease;
+  }}
+  .history-row:first-child {{
+    border-top: 0;
+  }}
+  .history-row:hover {{
+    background: var(--glass-hover);
+  }}
+  .history-dot {{
+    flex: 0 0 6px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+    opacity: 0.78;
+  }}
+  .history-title {{
+    flex: 1;
+    min-width: 0;
+    font-size: 13px;
+    font-weight: 500;
+    letter-spacing: -0.01em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }}
+  .history-host {{
+    flex: 0 1 auto;
+    max-width: 38%;
+    color: var(--muted);
+    font-size: 12px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }}
+  .history-chevron {{
+    color: var(--muted);
+    font-size: 15px;
+    line-height: 1;
+    opacity: 0;
+    transition: opacity 140ms ease, transform 140ms ease;
+  }}
+  .history-row:hover .history-chevron {{
+    opacity: 0.9;
+    transform: translateX(2px);
+  }}
+  .history-empty {{
+    padding: 14px 16px;
+    color: var(--muted);
+    font-size: 13px;
+    text-align: center;
+  }}
 </style>
 </head>
 <body>
+  {wallpaper_el}
+  <div class="scrim"></div>
   <main>
     <div class="hero">
       <span class="eyebrow">{badge_text}</span>
@@ -4410,9 +4936,8 @@ fn render_home_page(browser: &Rc<RefCell<Browser>>) -> String {
       <input class="search-input" id="home-query" type="text" autofocus placeholder="Search with {engine_name} or enter address" aria-label="Search or enter address" />
       <button class="search-submit" type="submit">Go</button>
     </form>
-    <section class="shortcuts" aria-label="Quick links">
-        {cards_html}
-    </section>
+    {favorites_html}
+    {history_html}
   </main>
   <script>
     const provider = {provider_json};
@@ -4433,11 +4958,17 @@ fn render_home_page(browser: &Rc<RefCell<Browser>>) -> String {
   </script>
 </body>
 </html>"#,
-        theme_class = theme_class,
+        root_classes = root_classes,
         accent = escape_html(&accent),
+        wallpaper_el = if has_wallpaper {
+            format!(r#"<div class="wallpaper" style="{wallpaper_style}"></div>"#)
+        } else {
+            String::new()
+        },
         badge_text = escape_html(badge_text),
         engine_name = escape_html(engine_name),
-        cards_html = cards_html,
+        favorites_html = favorites_html,
+        history_html = history_html,
         provider_json = provider_json,
     )
 }
@@ -4451,7 +4982,32 @@ fn build_view(browser: &Rc<RefCell<Browser>>, id: u64, url: &str, content: &gtk:
     let app_for_download = Rc::clone(browser);
     let view = WebViewBuilder::new()
         .with_focused(false)
-        .with_custom_protocol("lumen".into(), move |_id, _request| {
+        .with_custom_protocol("lumen".into(), move |_id, request| {
+            let relative = request.uri().path().trim_start_matches('/').to_string();
+            if let Some(name) = relative
+                .strip_prefix("wallpapers/")
+                .and_then(safe_wallpaper_filename)
+            {
+                let path = ui_asset_root().join("wallpapers").join(name);
+                let body = std::fs::read(path).unwrap_or_default();
+                return wry::http::Response::builder()
+                    .status(if body.is_empty() { 404 } else { 200 })
+                    .header("Content-Type", image_mime_for_path(name))
+                    .body(Cow::Owned(body))
+                    .unwrap();
+            }
+            if let Some(name) = relative
+                .strip_prefix("custom-wallpapers/")
+                .and_then(safe_wallpaper_filename)
+            {
+                let path = custom_wallpapers_dir().join(name);
+                let body = std::fs::read(path).unwrap_or_default();
+                return wry::http::Response::builder()
+                    .status(if body.is_empty() { 404 } else { 200 })
+                    .header("Content-Type", image_mime_for_path(name))
+                    .body(Cow::Owned(body))
+                    .unwrap();
+            }
             let body = render_home_page(&app_for_home).into_bytes();
             wry::http::Response::builder()
                 .status(200)
@@ -4540,7 +5096,9 @@ fn build_view(browser: &Rc<RefCell<Browser>>, id: u64, url: &str, content: &gtk:
                         | bridge::BrowserCommand::WindowMaximize
                         | bridge::BrowserCommand::WindowDrag => {}
                         bridge::BrowserCommand::PointerTrace { .. } => {}
-                        bridge::BrowserCommand::SetPreference { key: _, value: _ } => {}
+                        bridge::BrowserCommand::SetPreference { key: _, value: _ }
+                        | bridge::BrowserCommand::ChooseWallpaper
+                        | bridge::BrowserCommand::RemoveCustomWallpaper { .. } => {}
                     }
                 } else {
                     eprintln!("BRIDGE_REJECTED untrusted_origin={:?}", request.uri());
@@ -4612,10 +5170,11 @@ fn build_view(browser: &Rc<RefCell<Browser>>, id: u64, url: &str, content: &gtk:
                     .find(|tab| tab.id == id)
                     .map(|tab| tab.state.title.clone())
                     .unwrap_or_else(|| loaded_url.clone());
-                if app
-                    .history
-                    .last()
-                    .is_none_or(|entry| entry.url != loaded_url)
+                if !loaded_url.starts_with("lumen://")
+                    && app
+                        .history
+                        .last()
+                        .is_none_or(|entry| entry.url != loaded_url)
                 {
                     let visited_at = app.history.len() as u64 + 1;
                     app.history.push(HistoryEntry {

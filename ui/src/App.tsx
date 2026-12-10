@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import {
   AudioLines,
+  Check,
   ChevronLeft,
   ChevronRight,
   Command,
@@ -80,6 +81,13 @@ const searchEngines = [
   { id: 'startpage', name: 'Startpage', url: 'https://www.startpage.com/sp/search?query={query}' },
   { id: 'kagi', name: 'Kagi', url: 'https://kagi.com/search?q={query}' },
   { id: 'bing', name: 'Bing', url: 'https://www.bing.com/search?q={query}' },
+] as const;
+
+const builtInWallpapers = [
+  { value: 'preset:nordic-mist.jpg', label: 'Nordic Mist', src: 'wallpapers/nordic-mist.jpg' },
+  { value: 'preset:liquid-prism.jpg', label: 'Liquid Prism', src: 'wallpapers/liquid-prism.jpg' },
+  { value: 'preset:warm-dunes.jpg', label: 'Warm Dunes', src: 'wallpapers/warm-dunes.jpg' },
+  { value: 'preset:alpine-lake.jpg', label: 'Alpine Lake', src: 'wallpapers/alpine-lake.jpg' },
 ] as const;
 
 function matchSearchEngine(provider?: string) {
@@ -505,8 +513,13 @@ function SettingsChrome({ state, bridge }: { state: BrowserState; bridge: Browse
     set('cornerRadius', 10);
     set('roundedCorners', false);
     set('restoreTabs', true);
+    set('homeWallpaper', '');
+    set('homeShowFavorites', true);
+    set('homeShowHistory', true);
     set('transparency', false);
   };
+  const currentWallpaper = state.homeWallpaper ?? '';
+  const customWallpapers = state.customWallpapers ?? [];
   return (
     <div className={shellClasses(state, `settings-page${state.minimalChrome ? ' top-flush' : ''}`)} style={shellStyle(state)}>
       <div className="settings-content">
@@ -555,6 +568,88 @@ function SettingsChrome({ state, bridge }: { state: BrowserState; bridge: Browse
           <div className="settings-card">
             <SettingsRow label="Reopen tabs on restart" description="Restores your previous session tabs on launch. When off, opens the default home page.">
               <Switch checked={state.restoreTabs ?? true} onChange={(value) => set('restoreTabs', value)} label="Reopen tabs on restart" />
+            </SettingsRow>
+          </div>
+        </section>
+
+        <section className="settings-section">
+          <h2>Home page</h2>
+          <div className="settings-card">
+            <SettingsRow label="Show favourites" description="Displays pinned bookmarks on the home page.">
+              <Switch checked={state.homeShowFavorites ?? true} onChange={(value) => set('homeShowFavorites', value)} label="Show favourites" />
+            </SettingsRow>
+            <SettingsRow label="Show history" description="Displays recently visited sites on the home page.">
+              <Switch checked={state.homeShowHistory ?? true} onChange={(value) => set('homeShowHistory', value)} label="Show history" />
+            </SettingsRow>
+            <SettingsRow label="Wallpaper" description="Includes royalty-free wallpapers or your own image." stacked>
+              <div className="wallpaper-picker">
+                <div className="wallpaper-grid" role="radiogroup" aria-label="Home page wallpaper">
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={currentWallpaper === ''}
+                    className={`wallpaper-tile wallpaper-none${currentWallpaper === '' ? ' active' : ''}`}
+                    onClick={() => set('homeWallpaper', '')}
+                  >
+                    <span className="wallpaper-none-preview" />
+                    <span className="wallpaper-label">Default</span>
+                    {currentWallpaper === '' ? <span className="wallpaper-check"><Icon as={Check} size="xs" /></span> : null}
+                  </button>
+                  {builtInWallpapers.map((wp) => {
+                    const selected = currentWallpaper === wp.value;
+                    return (
+                      <button
+                        key={wp.value}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        className={`wallpaper-tile${selected ? ' active' : ''}`}
+                        onClick={() => set('homeWallpaper', wp.value)}
+                      >
+                        <img src={wp.src} alt={wp.label} className="wallpaper-thumb" loading="lazy" />
+                        <span className="wallpaper-label">{wp.label}</span>
+                        {selected ? <span className="wallpaper-check"><Icon as={Check} size="xs" /></span> : null}
+                      </button>
+                    );
+                  })}
+                  {customWallpapers.map((name) => {
+                    const value = `custom:${name}`;
+                    const selected = currentWallpaper === value;
+                    return (
+                      <div key={value} className={`wallpaper-custom-slot${selected ? ' active' : ''}`}>
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={selected}
+                          className={`wallpaper-tile${selected ? ' active' : ''}`}
+                          onClick={() => set('homeWallpaper', value)}
+                        >
+                          <img src={`custom-wallpapers/${name}`} alt="Custom wallpaper" className="wallpaper-thumb" loading="lazy" />
+                          <span className="wallpaper-label">Custom</span>
+                          {selected ? <span className="wallpaper-check"><Icon as={Check} size="xs" /></span> : null}
+                        </button>
+                        <button
+                          type="button"
+                          className="wallpaper-remove"
+                          aria-label={`Remove ${name}`}
+                          title="Remove custom wallpaper"
+                          onClick={() => bridge.dispatch({ type: 'removeCustomWallpaper', name })}
+                        >
+                          <Icon as={X} size="xs" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    className="wallpaper-tile wallpaper-add"
+                    onClick={() => bridge.dispatch({ type: 'chooseWallpaper' })}
+                  >
+                    <Icon as={Plus} size="md" />
+                    <span className="wallpaper-label">Add image…</span>
+                  </button>
+                </div>
+              </div>
             </SettingsRow>
           </div>
         </section>

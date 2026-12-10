@@ -49,6 +49,10 @@ export interface BrowserState {
   textSize?: 'default' | 'large';
   searchProvider?: string;
   restoreTabs?: boolean;
+  homeWallpaper?: string;
+  homeShowFavorites?: boolean;
+  homeShowHistory?: boolean;
+  customWallpapers?: string[];
   settingsOpen: boolean;
   recentlyClosedCount?: number;
   downloads: Download[];
@@ -84,7 +88,9 @@ export type BrowserCommand =
   | { type: 'windowMaximize' }
   | { type: 'windowDrag' }
   | { type: 'pointerTrace'; stage: string; detail: string }
-  | { type: 'setPreference'; key: string; value: string | number | boolean };
+  | { type: 'setPreference'; key: string; value: string | number | boolean }
+  | { type: 'chooseWallpaper' }
+  | { type: 'removeCustomWallpaper'; name: string };
 
 export interface BrowserBridge {
   getState(): Promise<BrowserState>;
