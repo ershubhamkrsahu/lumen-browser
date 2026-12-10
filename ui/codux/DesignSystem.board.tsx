@@ -3,6 +3,7 @@ import type { CSSProperties } from 'react';
 import {
   Button,
   ColorPicker,
+  Icon,
   IconButton,
   ListRow,
   MenuItem,
@@ -14,7 +15,7 @@ import {
   Switch,
   TextField,
 } from '../src/ui';
-import { Copy, Globe2, Plus, Search, X } from 'lucide-react';
+import { Copy, Globe, Plus, Search, X } from 'lucide-react';
 import '../src/ui/tokens.css';
 import '../src/ui/ui.css';
 
@@ -33,17 +34,17 @@ function Showcase() {
         <section>
           <h3>Buttons</h3>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <Button variant="primary"><Plus size={14} /> Primary</Button>
+            <Button variant="primary"><Icon as={Plus} size="sm" /> Primary</Button>
             <Button variant="secondary">Secondary</Button>
             <Button variant="ghost">Ghost</Button>
             <Button variant="secondary" disabled>Disabled</Button>
           </div>
           <div style={{ display: 'flex', gap: 6, marginTop: 16 }}>
-            <IconButton label="Search"><Search size={16} /></IconButton>
-            <IconButton label="Copy" variant="toolbar"><Copy size={16} /></IconButton>
-            <IconButton label="Close" variant="danger"><X size={16} /></IconButton>
-            <IconButton label="Disabled" disabled><Plus size={16} /></IconButton>
-            <IconButton label="Active" active><Globe2 size={16} /></IconButton>
+            <IconButton label="Search"><Icon as={Search} /></IconButton>
+            <IconButton label="Copy" variant="toolbar"><Icon as={Copy} /></IconButton>
+            <IconButton label="Close" variant="danger"><Icon as={X} /></IconButton>
+            <IconButton label="Disabled" disabled><Icon as={Plus} /></IconButton>
+            <IconButton label="Active" active><Icon as={Globe} /></IconButton>
           </div>
         </section>
 
@@ -88,20 +89,20 @@ function Showcase() {
 
         <section>
           <h3>Fields</h3>
-          <TextField aria-label="Normal" placeholder="Search or enter address" leading={<Search size={15} />} />
+          <TextField aria-label="Normal" placeholder="Search or enter address" leading={<Icon as={Search} size="sm" />} />
           <div style={{ height: 8 }} />
-          <TextField aria-label="Focused" autoFocus defaultValue="https://github.com" leading={<Search size={15} />} />
+          <TextField aria-label="Focused" autoFocus defaultValue="https://github.com" leading={<Icon as={Search} size="sm" />} />
           <div style={{ height: 8 }} />
-          <TextField aria-label="Error" invalid defaultValue="not a valid value" trailing={<X size={14} />} />
+          <TextField aria-label="Error" invalid defaultValue="not a valid value" trailing={<Icon as={X} size="sm" />} />
           <div style={{ height: 8 }} />
           <TextField aria-label="Disabled" disabled placeholder="Disabled" />
         </section>
 
         <section>
           <h3>List rows</h3>
-          <ListRow icon={<Globe2 size={15} />} title="GitHub" subtitle="github.com" selected={selected === 'github'} onClick={() => setSelected('github')} />
-          <ListRow icon={<Globe2 size={15} />} title="Docs" subtitle="docs.rs" selected={selected === 'docs'} onClick={() => setSelected('docs')} />
-          <ListRow icon={<Globe2 size={15} />} title="Disabled" disabled />
+          <ListRow icon={<Icon as={Globe} size="sm" />} title="GitHub" subtitle="github.com" selected={selected === 'github'} onClick={() => setSelected('github')} />
+          <ListRow icon={<Icon as={Globe} size="sm" />} title="Docs" subtitle="docs.rs" selected={selected === 'docs'} onClick={() => setSelected('docs')} />
+          <ListRow icon={<Icon as={Globe} size="sm" />} title="Disabled" disabled />
         </section>
 
         <section>
@@ -118,8 +119,8 @@ function Showcase() {
           <h3>Menu and popover</h3>
           <Popover label="Example menu" style={{ position: 'relative' }}>
             <MenuLabel>Tab</MenuLabel>
-            <MenuItem icon={<Plus size={14} />} shortcut="Ctrl T">New tab</MenuItem>
-            <MenuItem icon={<X size={14} />} shortcut="Ctrl W">Close tab</MenuItem>
+            <MenuItem icon={<Icon as={Plus} size="sm" />} shortcut="Ctrl T">New tab</MenuItem>
+            <MenuItem icon={<Icon as={X} size="sm" />} shortcut="Ctrl W">Close tab</MenuItem>
             <MenuItem disabled>Unavailable action</MenuItem>
           </Popover>
         </section>

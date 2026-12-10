@@ -74,6 +74,10 @@ pub enum BrowserCommand {
     SetChromeFocus {
         focused: bool,
     },
+    SetChromeHover {
+        area: String,
+        hovered: bool,
+    },
     PointerTrace {
         stage: String,
         detail: String,

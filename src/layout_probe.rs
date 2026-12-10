@@ -26,7 +26,7 @@ pub(super) fn install(
                             );
                         }
                     }
-                    if command == "focus-settings" {
+                    if command.starts_with("focus-settings") {
                         if let Some(view) = views.borrow().get(2) {
                             let _ = view.focus();
                             let _ = view.evaluate_script("let el=document.querySelector('.settings-page');if(el){el.tabIndex=-1;el.focus();}");
@@ -60,7 +60,7 @@ pub(super) fn install(
             let _ = std::fs::rename(temp, &path);
             for (i, view) in views.borrow().iter().enumerate() {
                 let output = path.with_extension(format!("dom{i}"));
-                let _ = view.evaluate_script_with_callback("JSON.stringify({scrollTop:document.querySelector('.settings-page')?.scrollTop,focused:document.activeElement?.className,viewport:[innerWidth,innerHeight],root:(()=>{let r=document.querySelector('#root > *')?.getBoundingClientRect();return r?{x:r.x,y:r.y,width:r.width,height:r.height}:null})(),address:document.querySelector('input[aria-label=\"Address and search\"]')?.value})",move |value| {let _=std::fs::write(&output,serde_json::from_str::<String>(&value).unwrap_or(value));});
+                let _ = view.evaluate_script_with_callback("JSON.stringify({scrollTop:document.querySelector('.settings-page')?.scrollTop,scrollHeight:document.querySelector('.settings-page')?.scrollHeight,clientHeight:document.querySelector('.settings-page')?.clientHeight,focused:document.activeElement?.className,viewport:[innerWidth,innerHeight],root:(()=>{let r=document.querySelector('#root > *')?.getBoundingClientRect();return r?{x:r.x,y:r.y,width:r.width,height:r.height}:null})(),address:document.querySelector('input[aria-label=\"Address and search\"]')?.value})",move |value| {let _=std::fs::write(&output,serde_json::from_str::<String>(&value).unwrap_or(value));});
             }
             gtk::glib::ControlFlow::Continue
         });

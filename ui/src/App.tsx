@@ -1,22 +1,21 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import {
-  ArrowLeft,
-  ArrowRight,
   AudioLines,
+  ChevronLeft,
+  ChevronRight,
   Command,
   Download,
   Ellipsis,
-  Globe2,
+  Globe,
   LayoutPanelLeft,
   LockKeyhole,
-  Menu,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
   RotateCw,
   Search,
-  Settings2,
+  Settings,
   ShieldCheck,
   Sparkles,
   X,
@@ -27,6 +26,7 @@ import { addressSubmission } from './addressSubmission';
 import {
   Button,
   ColorPicker,
+  Icon,
   IconButton,
   ListRow,
   MenuItem,
@@ -71,7 +71,7 @@ const sideOptions = [
 ] as const;
 
 function shellClasses(state: BrowserState, base: string) {
-  return `${base} theme-${state.theme} density-${state.density} text-size-${state.textSize ?? 'default'}`;
+  return `${base} theme-${state.theme} density-${state.density} text-size-${state.textSize ?? 'default'}${state.minimalChrome ? ' minimal-chrome' : ''}`;
 }
 
 export function BrowserShell({ bridge }: { bridge: BrowserBridge }) {
@@ -134,27 +134,27 @@ export function BrowserShell({ bridge }: { bridge: BrowserBridge }) {
     >
       <aside className={`sidebar ${state.sidebarCollapsed ? 'collapsed' : ''}`}>
         <div className="brand">
-          <Sparkles size={16} />
+          <Icon as={Sparkles} />
           <span>Lumen</span>
           <IconButton
             className="rail-toggle"
             label={state.sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
             onClick={() => bridge.dispatch({ type: 'setPreference', key: 'sidebarCollapsed', value: !state.sidebarCollapsed })}
           >
-            {state.sidebarCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
+            {state.sidebarCollapsed ? <Icon as={PanelLeftOpen} size="sm" /> : <Icon as={PanelLeftClose} size="sm" />}
           </IconButton>
         </div>
         <div className="essentials">
           <div className="section-label">Essentials</div>
           {['GitHub', 'Mail', 'Docs', 'Localhost'].map((item) => (
-            <ListRow key={item} className="essential" icon={<Globe2 size={14} />} title={item} />
+            <ListRow key={item} className="essential" icon={<Icon as={Globe} size="sm" />} title={item} />
           ))}
         </div>
         <div className="tab-list">
           <div className="section-row">
             <span className="section-label">{state.workspaces.find((workspace) => workspace.id === state.activeWorkspaceId)?.name}</span>
             <IconButton label="Create tab" onClick={() => bridge.dispatch({ type: 'createTab' })}>
-              <Plus size={15} />
+              <Icon as={Plus} size="sm" />
             </IconButton>
           </div>
           {visibleTabs.map((tab) => (
@@ -171,15 +171,15 @@ export function BrowserShell({ bridge }: { bridge: BrowserBridge }) {
           <Button variant="ghost" className="workspace">
             <span className="workspace-dot" />
             {state.workspaces.find((workspace) => workspace.id === state.activeWorkspaceId)?.name}
-            <Ellipsis size={14} />
+            <Icon as={Ellipsis} size="sm" />
           </Button>
           <Button variant="ghost" className="footer-action">
-            <Download size={15} />
+            <Icon as={Download} size="sm" />
             <span>Downloads</span>
             {state.downloads.length > 0 ? <b>1</b> : null}
           </Button>
           <Button variant="ghost" className="footer-action" onClick={() => setSettings(true)}>
-            <Settings2 size={15} />
+            <Icon as={Settings} size="sm" />
             <span>Settings</span>
           </Button>
         </div>
@@ -192,16 +192,16 @@ export function BrowserShell({ bridge }: { bridge: BrowserBridge }) {
             <button className="traffic maximize" aria-label="Maximize window" />
           </div>
           <IconButton label="Back" disabled={!state.canBack} onClick={() => bridge.dispatch({ type: 'back', id: active.id })}>
-            <ArrowLeft size={16} />
+            <Icon as={ChevronLeft} />
           </IconButton>
           <IconButton label="Forward" disabled={!state.canForward} onClick={() => bridge.dispatch({ type: 'forward', id: active.id })}>
-            <ArrowRight size={16} />
+            <Icon as={ChevronRight} />
           </IconButton>
           <IconButton
             label={state.isLoading ? 'Stop' : 'Reload'}
             onClick={() => bridge.dispatch({ type: state.isLoading ? 'stop' : 'reload', id: active.id } as never)}
           >
-            {state.isLoading ? <X size={16} /> : <RotateCw size={16} />}
+            {state.isLoading ? <Icon as={X} /> : <Icon as={RotateCw} />}
           </IconButton>
           <form className="toolbar-address" onSubmit={(event) => { event.preventDefault(); submit(); }}>
             <TextField
@@ -212,29 +212,29 @@ export function BrowserShell({ bridge }: { bridge: BrowserBridge }) {
               onBlur={() => setFocused(false)}
               aria-label="Address and search"
               placeholder="Search or enter address"
-              leading={<LockKeyhole size={13} />}
-              trailing={<><kbd>Ctrl L</kbd><ShieldCheck size={14} /></>}
+              leading={<Icon as={LockKeyhole} size="xs" />}
+              trailing={<><kbd>Ctrl L</kbd><Icon as={ShieldCheck} size="sm" /></>}
               containerClassName="omnibox"
             />
           </form>
           <IconButton label="Open command palette" onClick={() => setPalette(true)}>
-            <Command size={16} />
+            <Icon as={Command} />
           </IconButton>
           <IconButton label="Main menu">
-            <Menu size={17} />
+            <Icon as={Ellipsis} />
           </IconButton>
         </header>
         {focused ? (
           <Popover label="Address suggestions" role="dialog" className="omnibox-popover">
             <MenuLabel>Search Lumen</MenuLabel>
-            <MenuItem onSelect={submit} icon={<Search size={15} />} shortcut="Enter">
+            <MenuItem onSelect={submit} icon={<Icon as={Search} size="sm" />} shortcut="Enter">
               Search or open {omnibox || 'a URL'}
             </MenuItem>
             <MenuLabel>Open tabs</MenuLabel>
             {state.tabs.slice(0, 4).map((tab) => (
               <ListRow
                 key={tab.id}
-                icon={<Globe2 size={14} />}
+                icon={<Icon as={Globe} size="sm" />}
                 title={tab.title}
                 meta={tab.host}
                 onMouseDown={(event) => event.preventDefault()}
@@ -246,7 +246,7 @@ export function BrowserShell({ bridge }: { bridge: BrowserBridge }) {
         <div className="viewport-frame">
           <div className="page-ghost">
             <div className="page-topline">
-              <span><LockKeyhole size={12} />{active.host}</span>
+              <span><Icon as={LockKeyhole} size="xs" />{active.host}</span>
               <span>{state.engine.sandbox ? 'Sandboxed renderer' : 'Engine protection unavailable'}</span>
             </div>
             <h1>{active.title}</h1>
@@ -275,9 +275,10 @@ export function BrowserShell({ bridge }: { bridge: BrowserBridge }) {
 function SidebarChrome({ state, bridge }: { state: BrowserState; bridge: BrowserBridge }) {
   const tabs = state.tabs.filter((tab) => tab.workspaceId === state.activeWorkspaceId);
   const [collapsedGroups, setCollapsedGroups] = useState<string[]>([]);
+  const rail = state.sidebarCollapsed && !state.minimalChrome;
   const shellClass = shellClasses(
     state,
-    `native-sidebar${state.transparency ? ' translucent' : ''}${state.sidebarSide === 'right' ? ' sidebar-right' : ''}${state.sidebarCollapsed ? ' sidebar-collapsed' : ''}`,
+    `native-sidebar${state.transparency ? ' translucent' : ''}${state.sidebarSide === 'right' ? ' sidebar-right' : ''}${rail ? ' sidebar-collapsed' : ''}`,
   );
   const workspace = state.workspaces.find((item) => item.id === state.activeWorkspaceId)?.name ?? 'Research';
   const renderTab = (tab: BrowserTab) => (
@@ -293,17 +294,23 @@ function SidebarChrome({ state, bridge }: { state: BrowserState; bridge: Browser
   const plainTabs = tabs.filter((tab) => !tab.pinned && !tab.group);
   const groups = [...new Set(tabs.filter((tab) => !tab.pinned && tab.group).map((tab) => tab.group!))];
   return (
-    <div className={shellClass} style={accentStyle(state.accent)}>
+    <div
+      className={shellClass}
+      style={accentStyle(state.accent)}
+      onPointerEnter={() => bridge.dispatch({ type: 'setChromeHover', area: 'sidebar', hovered: true })}
+      onPointerLeave={() => bridge.dispatch({ type: 'setChromeHover', area: 'sidebar', hovered: false })}
+    >
       <div className="sidebar-heading">
         <span>{workspace}</span>
-        <IconButton label="New tab" onClick={() => bridge.dispatch({ type: 'createTab' })}>
-          <Plus size={15} />
+        <IconButton label="New tab" variant="toolbar" onClick={() => bridge.dispatch({ type: 'createTab' })}>
+          <Icon as={Plus} size="sm" />
         </IconButton>
         <IconButton
           label={state.sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          variant="toolbar"
           onClick={() => bridge.dispatch({ type: 'setPreference', key: 'sidebarCollapsed', value: !state.sidebarCollapsed })}
         >
-          {state.sidebarCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
+          {state.sidebarCollapsed ? <Icon as={PanelLeftOpen} size="sm" /> : <Icon as={PanelLeftClose} size="sm" />}
         </IconButton>
       </div>
       <div className="tab-list">
@@ -326,7 +333,7 @@ function SidebarChrome({ state, bridge }: { state: BrowserState; bridge: Browser
       </div>
       {state.downloads.length > 0 ? (
         <Button variant="ghost" className="footer-action" onClick={() => bridge.dispatch({ type: 'openDownloads' })}>
-          <Download size={15} />
+          <Icon as={Download} size="sm" />
           <span>Downloads</span>
           <b>{state.downloads.filter((item) => item.status === 'downloading').length || state.downloads.length}</b>
         </Button>
@@ -358,6 +365,7 @@ function SettingsChrome({ state, bridge }: { state: BrowserState; bridge: Browse
     set('sidebarHover', false);
     set('sidebarWidth', 240);
     set('addressHover', false);
+    set('minimalChrome', false);
     set('transparency', false);
   };
   return (
@@ -365,7 +373,7 @@ function SettingsChrome({ state, bridge }: { state: BrowserState; bridge: Browse
       <div className="settings-content">
         <div className="settings-page-heading">
           <IconButton label="Close Settings" onClick={() => bridge.dispatch({ type: 'closeSettings' })}>
-            <ArrowLeft size={16} />
+            <Icon as={ChevronLeft} />
           </IconButton>
           <div>
             <span className="eyebrow">Lumen</span>
@@ -410,6 +418,9 @@ function SettingsChrome({ state, bridge }: { state: BrowserState; bridge: Browse
 
         <section className="settings-section">
           <h2>Sidebar</h2>
+          <SettingsRow label="Minimal chrome" description="Hides the sidebar and address bar. Hover the window edge or the top strip to reveal them.">
+            <Switch checked={!!state.minimalChrome} onChange={(value) => set('minimalChrome', value)} label="Minimal chrome" />
+          </SettingsRow>
           <SettingsRow label="Sidebar width" description="Width of the expanded sidebar.">
             <Slider label="Sidebar width" min={180} max={360} step={10} value={state.sidebarWidth ?? 240} onChange={(value) => set('sidebarWidth', value)} format={(value) => `${value}px`} />
           </SettingsRow>
@@ -424,7 +435,7 @@ function SettingsChrome({ state, bridge }: { state: BrowserState; bridge: Browse
         <section className="settings-section">
           <h2>Privacy</h2>
           <SettingsRow label="Tracking protection">
-            <span className="settings-value"><ShieldCheck size={14} /> Active</span>
+            <span className="settings-value"><Icon as={ShieldCheck} size="sm" /> Active</span>
           </SettingsRow>
           <SettingsRow label="Memory saver">
             <span className="settings-value">Opt-in</span>
@@ -441,6 +452,7 @@ function SettingsChrome({ state, bridge }: { state: BrowserState; bridge: Browse
 function ToolbarChrome({ state, bridge }: { state: BrowserState; bridge: BrowserBridge }) {
   const active = state.tabs.find((tab) => tab.active) ?? state.tabs[0];
   const [value, setValue] = useState(active.url);
+  const [revealed, setRevealed] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const editingAddress = useRef(false);
   const selectAfterValueCommit = useRef(false);
@@ -490,22 +502,33 @@ function ToolbarChrome({ state, bridge }: { state: BrowserState; bridge: Browser
   }, [active.url]);
   const classes = shellClasses(
     state,
-    `native-toolbar${state.addressHover ? ' address-auto-hide' : ''}${state.transparency ? ' translucent' : ''}`,
+    `native-toolbar${state.addressHover || state.minimalChrome ? ' address-auto-hide' : ''}${state.transparency ? ' translucent' : ''}${revealed ? ' revealed' : ''}`,
   );
   return (
-    <div className={classes} style={accentStyle(state.accent)}>
+    <div
+      className={classes}
+      style={accentStyle(state.accent)}
+      onPointerEnter={() => {
+        setRevealed(true);
+        bridge.dispatch({ type: 'setChromeHover', area: 'toolbar', hovered: true });
+      }}
+      onPointerLeave={() => {
+        setRevealed(false);
+        bridge.dispatch({ type: 'setChromeHover', area: 'toolbar', hovered: false });
+      }}
+    >
       <IconButton label="Back" variant="toolbar" disabled={!state.canBack} onClick={() => bridge.dispatch({ type: 'back', id: active.id })}>
-        <ArrowLeft size={16} />
+        <Icon as={ChevronLeft} />
       </IconButton>
       <IconButton label="Forward" variant="toolbar" disabled={!state.canForward} onClick={() => bridge.dispatch({ type: 'forward', id: active.id })}>
-        <ArrowRight size={16} />
+        <Icon as={ChevronRight} />
       </IconButton>
       <IconButton
         label={state.isLoading ? 'Stop' : 'Reload'}
         variant="toolbar"
         onClick={() => bridge.dispatch({ type: state.isLoading ? 'stop' : 'reload', id: active.id } as never)}
       >
-        {state.isLoading ? <X size={16} /> : <RotateCw size={16} />}
+        {state.isLoading ? <Icon as={X} /> : <Icon as={RotateCw} />}
       </IconButton>
       <form
         className="toolbar-address"
@@ -535,12 +558,12 @@ function ToolbarChrome({ state, bridge }: { state: BrowserState; bridge: Browser
             }
           }}
           aria-label="Address and search"
-          leading={<LockKeyhole size={13} />}
+          leading={<Icon as={LockKeyhole} size="xs" />}
           containerClassName="omnibox"
         />
       </form>
       <IconButton label="Main menu" variant="toolbar" onClick={() => bridge.dispatch({ type: 'openMenu' })}>
-        <Menu size={17} />
+        <Icon as={Ellipsis} />
       </IconButton>
     </div>
   );
@@ -598,10 +621,10 @@ function TabItem({ tab, bridge, onActivate, onClose }: { tab: BrowserTab; bridge
   return (
     <div className={`tab-item ${tab.active ? 'active' : ''} ${tab.status ?? ''}`} ref={itemRef}>
       <button className="tab-main" onClick={onActivate}>
-        <span className="favicon"><Globe2 size={12} /></span>
+        <span className="favicon"><Icon as={Globe} size="xs" /></span>
         <span className="tab-title">{tab.title}</span>
         {tab.pinned ? <span className="pin-marker" aria-label="Pinned">•</span> : null}
-        {tab.status === 'audio' ? <AudioLines size={12} /> : null}
+        {tab.status === 'audio' ? <Icon as={AudioLines} size="xs" /> : null}
         {tab.status === 'unread' ? <i className="unread-dot" /> : null}
       </button>
       <IconButton
@@ -630,10 +653,10 @@ function TabItem({ tab, bridge, onActivate, onClose }: { tab: BrowserTab; bridge
           setMenuOpen(true);
         }}
       >
-        <Ellipsis size={14} />
+        <Icon as={Ellipsis} size="sm" />
       </IconButton>
       <IconButton label={`Close ${tab.title}`} title={`Close ${tab.title}`} size="sm" className="tab-close" onClick={onClose}>
-        <X size={13} />
+        <Icon as={X} size="xs" />
       </IconButton>
       {menuOpen ? (
         <Popover label={`Actions for ${tab.title}`} className="tab-context-menu" style={menuStyle}>
@@ -673,7 +696,7 @@ function CommandPalette({ tabs, query, setQuery, onClose, onActivate, onNewTab }
     <Modal label="Command palette" onClose={onClose} className="ui-modal-palette palette">
       <TextField
         containerClassName="palette-search"
-        leading={<Search size={17} />}
+        leading={<Icon as={Search} size="lg" />}
         autoFocus
         value={query}
         onChange={(event) => setQuery(event.target.value)}
@@ -682,11 +705,11 @@ function CommandPalette({ tabs, query, setQuery, onClose, onActivate, onNewTab }
       />
       <MenuLabel>Tabs</MenuLabel>
       {tabs.map((tab) => (
-        <ListRow key={tab.id} icon={<Globe2 size={15} />} title={tab.title} meta={tab.host} trailing={<kbd className="ui-kbd">↵</kbd>} onClick={() => onActivate(tab.id)} />
+        <ListRow key={tab.id} icon={<Icon as={Globe} size="sm" />} title={tab.title} meta={tab.host} trailing={<kbd className="ui-kbd">↵</kbd>} onClick={() => onActivate(tab.id)} />
       ))}
       <MenuLabel>Actions</MenuLabel>
-      <ListRow icon={<Plus size={15} />} title="New tab" trailing={<kbd className="ui-kbd">Ctrl T</kbd>} onClick={onNewTab} />
-      <ListRow icon={<LayoutPanelLeft size={15} />} title="Toggle split view" onClick={onClose} />
+      <ListRow icon={<Icon as={Plus} size="sm" />} title="New tab" trailing={<kbd className="ui-kbd">Ctrl T</kbd>} onClick={onNewTab} />
+      <ListRow icon={<Icon as={LayoutPanelLeft} size="sm" />} title="Toggle split view" onClick={onClose} />
     </Modal>
   );
 }
@@ -700,7 +723,7 @@ function SettingsModal({ state, bridge, onClose }: { state: BrowserState; bridge
           <h2 className="ui-modal__title">Appearance &amp; behavior</h2>
         </div>
         <IconButton label="Close settings" onClick={onClose}>
-          <X size={17} />
+          <Icon as={X} />
         </IconButton>
       </div>
       <SettingsRow label="Theme" description="Applied to browser chrome immediately.">
@@ -728,7 +751,7 @@ function SettingsModal({ state, bridge, onClose }: { state: BrowserState; bridge
         />
       </SettingsRow>
       <SettingsRow label="Tracking protection" description="Engine-backed per-site policy.">
-        <span className="settings-value"><ShieldCheck size={14} /> Active · {state.engine.trackerCount ?? 'Unavailable'} blocked</span>
+        <span className="settings-value"><Icon as={ShieldCheck} size="sm" /> Active · {state.engine.trackerCount ?? 'Unavailable'} blocked</span>
       </SettingsRow>
       <SettingsRow label="Memory saver" description="Automatic reclaim remains opt-in.">
         <span className="mono">Off by default</span>
@@ -742,14 +765,14 @@ function DownloadsPill({ state }: { state: BrowserState }) {
   return (
     <div className="downloads-pill">
       <div className="progress-ring" style={{ '--progress': `${(download.progress ?? 0) * 360}deg` } as CSSProperties}>
-        <Download size={14} />
+        <Icon as={Download} size="sm" />
       </div>
       <div>
         <b>{download.name}</b>
         <small>{download.bytes} · {Math.round((download.progress ?? 0) * 100)}%</small>
       </div>
       <IconButton label="Dismiss download" size="sm">
-        <X size={13} />
+        <Icon as={X} size="xs" />
       </IconButton>
     </div>
   );

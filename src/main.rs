@@ -65,6 +65,8 @@ struct Browser {
     settings_open: bool,
     chrome_focused: bool,
     chrome_popup_open: bool,
+    sidebar_hovered: bool,
+    toolbar_hovered: bool,
     main_menu: Option<gtk::Popover>,
     native_controls: Option<gtk::Box>,
     find_ui: Option<FindUi>,
@@ -321,6 +323,8 @@ fn main() -> wry::Result<()> {
         settings_open: false,
         chrome_focused: false,
         chrome_popup_open: false,
+        sidebar_hovered: false,
+        toolbar_hovered: false,
         main_menu: None,
         native_controls: None,
         find_ui: None,
@@ -2296,7 +2300,8 @@ fn install_react_chrome(
     toolbar_host.set_widget_name("lumen-toolbar-host");
     toolbar_host.set_size_request(
         -1,
-        if browser.borrow().preferences.address_hover {
+        if browser.borrow().preferences.address_hover || browser.borrow().preferences.minimal_chrome
+        {
             8
         } else {
             48
@@ -2366,7 +2371,9 @@ fn install_react_chrome(
     sidebar_host.set_vexpand(true);
     let initial_prefs = browser.borrow().preferences.clone();
     sidebar_host.set_size_request(
-        if initial_prefs.sidebar_collapsed || initial_prefs.layout == "compact" {
+        if initial_prefs.minimal_chrome {
+            8
+        } else if initial_prefs.sidebar_collapsed || initial_prefs.layout == "compact" {
             52
         } else {
             initial_prefs.sidebar_width as i32
@@ -2384,6 +2391,7 @@ fn install_react_chrome(
     root.pack_start(&body, true, true, 0);
     let shell_views = Rc::new(RefCell::new(Vec::<WebView>::new()));
     let toolbar = build_shell_view(browser, &toolbar_host, "toolbar", Rc::clone(&shell_views));
+    let toolbar_webview = toolbar.webview().clone();
     toolbar_host.pack_start(&drag_handle, false, false, 0);
     trace_shell_pointer(&toolbar);
     let sidebar = build_shell_view(browser, &sidebar_host, "sidebar", Rc::clone(&shell_views));
@@ -2406,10 +2414,15 @@ fn install_react_chrome(
             return gtk::glib::ControlFlow::Break;
         };
         let app = app.borrow();
-        let expanded = (!app.preferences.sidebar_collapsed && app.preferences.layout != "compact")
-            || (app.preferences.sidebar_hover && hover_target.get());
+        let minimal = app.preferences.minimal_chrome;
+        let expanded =
+            (!minimal && !app.preferences.sidebar_collapsed && app.preferences.layout != "compact")
+                || ((minimal || app.preferences.sidebar_hover)
+                    && (hover_target.get() || app.sidebar_hovered));
         let target = if expanded {
             app.preferences.sidebar_width as i32
+        } else if minimal {
+            8
         } else {
             52
         };
@@ -2435,16 +2448,13 @@ fn install_react_chrome(
     broadcast_shell_state(browser, &shell_views);
     let weak = Rc::downgrade(browser);
     let popup_state = Rc::new(std::cell::Cell::new(false));
-    toolbar_host.add_events(
-        gtk::gdk::EventMask::ENTER_NOTIFY_MASK | gtk::gdk::EventMask::LEAVE_NOTIFY_MASK,
-    );
     let enter_state = popup_state.clone();
-    toolbar_host.connect_enter_notify_event(move |_, _| {
+    toolbar_webview.connect_enter_notify_event(move |_, _| {
         enter_state.set(true);
         gtk::glib::Propagation::Proceed
     });
     let leave_state = popup_state.clone();
-    toolbar_host.connect_leave_notify_event(move |_, event| {
+    toolbar_webview.connect_leave_notify_event(move |_, event| {
         if event.detail() != gtk::gdk::NotifyType::Inferior {
             leave_state.set(false);
         }
@@ -2461,7 +2471,8 @@ fn install_react_chrome(
             return gtk::glib::ControlFlow::Break;
         };
         let app = app.borrow();
-        let visible = !app.preferences.address_hover
+        let visible = (!app.preferences.address_hover && !app.preferences.minimal_chrome)
+            || app.toolbar_hovered
             || popup_state.get()
             || app.settings_open
             || app.chrome_focused
@@ -2635,6 +2646,14 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
         }
         bridge::BrowserCommand::SetChromeFocus { focused } => {
             browser.borrow_mut().chrome_focused = focused
+        }
+        bridge::BrowserCommand::SetChromeHover { area, hovered } => {
+            let mut app = browser.borrow_mut();
+            match area.as_str() {
+                "sidebar" => app.sidebar_hovered = hovered,
+                "toolbar" => app.toolbar_hovered = hovered,
+                _ => {}
+            }
         }
         bridge::BrowserCommand::PointerTrace { .. } => {}
         bridge::BrowserCommand::OpenMenu => {
@@ -2818,6 +2837,10 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
                         .as_bool()
                         .map(|v| app.preferences.address_hover = v)
                         .is_some(),
+                    "minimalChrome" => value
+                        .as_bool()
+                        .map(|v| app.preferences.minimal_chrome = v)
+                        .is_some(),
                     "transparency" => value
                         .as_bool()
                         .map(|v| app.preferences.transparency = v)
@@ -2848,7 +2871,9 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
                     if let Some(sidebar) = views.borrow().get(1) {
                         if let Some(host) = sidebar.webview().parent() {
                             host.set_size_request(
-                                if app.preferences.sidebar_collapsed
+                                if app.preferences.minimal_chrome {
+                                    8
+                                } else if app.preferences.sidebar_collapsed
                                     || app.preferences.layout == "compact"
                                 {
                                     52
@@ -2893,6 +2918,7 @@ fn shell_state(browser: &Browser) -> serde_json::Value {
         "sidebarHover":browser.preferences.sidebar_hover,
         "sidebarWidth":browser.preferences.sidebar_width,
         "addressHover":browser.preferences.address_hover,
+        "minimalChrome":browser.preferences.minimal_chrome,
         "transparency":browser.preferences.transparency,
         "layout":browser.preferences.layout,
         "theme":browser.preferences.theme,
@@ -3554,6 +3580,7 @@ fn build_view(browser: &Rc<RefCell<Browser>>, id: u64, url: &str, content: &gtk:
                         bridge::BrowserCommand::OpenDownloadedFile { id } => open_download(&app_for_ipc, id),
                         bridge::BrowserCommand::ShowDownloadFolder { id } => show_download_folder(&app_for_ipc, id),
                         bridge::BrowserCommand::FocusPage | bridge::BrowserCommand::SetChromeFocus { focused: _ } => {}
+                        bridge::BrowserCommand::SetChromeHover { area: _, hovered: _ } => {}
                         bridge::BrowserCommand::PointerTrace { .. } => {}
                         bridge::BrowserCommand::SetPreference { key: _, value: _ } => {}
                     }

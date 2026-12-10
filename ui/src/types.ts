@@ -33,6 +33,7 @@ export interface BrowserState {
   sidebarWidth?: number;
   sidebarCollapsedWidth?: number;
   addressHover?: boolean;
+  minimalChrome?: boolean;
   toolbarRevealed?: boolean;
   transparency?: boolean;
   layout: LayoutMode;
@@ -70,6 +71,7 @@ export type BrowserCommand =
   | { type: 'showDownloadFolder'; id: string }
   | { type: 'focusPage' }
   | { type: 'setChromeFocus'; focused: boolean }
+  | { type: 'setChromeHover'; area: 'sidebar' | 'toolbar'; hovered: boolean }
   | { type: 'pointerTrace'; stage: string; detail: string }
   | { type: 'setPreference'; key: string; value: string | number | boolean };
 

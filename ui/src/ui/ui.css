@@ -12,6 +12,11 @@
   border: 0;
 }
 
+.ui-icon {
+  display: block;
+  flex: 0 0 auto;
+}
+
 .ui-icon-button,
 .ui-button {
   display: inline-flex;

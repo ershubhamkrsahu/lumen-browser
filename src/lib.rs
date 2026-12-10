@@ -33,6 +33,8 @@ pub struct Preferences {
     pub density: String,
     #[serde(default = "default_text_size")]
     pub text_size: String,
+    #[serde(default)]
+    pub minimal_chrome: bool,
 }
 
 fn default_zoom() -> f64 {
@@ -81,6 +83,7 @@ impl Default for Preferences {
             transparency: false,
             density: default_density(),
             text_size: default_text_size(),
+            minimal_chrome: false,
         }
     }
 }
@@ -357,6 +360,7 @@ mod preference_tests {
         assert_eq!(data.preferences.text_size, "default");
         assert_eq!(data.preferences.sidebar_width, 240);
         assert!(!data.preferences.address_hover);
+        assert!(!data.preferences.minimal_chrome);
         assert!(!data.preferences.transparency);
     }
 
@@ -370,6 +374,7 @@ mod preference_tests {
         data.preferences.sidebar_hover = true;
         data.preferences.sidebar_width = 312;
         data.preferences.address_hover = true;
+        data.preferences.minimal_chrome = true;
         data.preferences.transparency = true;
         data.preferences.density = "compact".into();
         data.preferences.text_size = "large".into();
@@ -383,6 +388,7 @@ mod preference_tests {
         assert!(restored.preferences.sidebar_hover);
         assert_eq!(restored.preferences.sidebar_width, 312);
         assert!(restored.preferences.address_hover);
+        assert!(restored.preferences.minimal_chrome);
         assert!(restored.preferences.transparency);
         assert_eq!(restored.preferences.density, "compact");
         assert_eq!(restored.preferences.text_size, "large");

@@ -23,6 +23,11 @@ def lua(code):
 def command(value):
     (p/'bounds.command').write_text(json.dumps(value))
     time.sleep(.5)
+def park():
+    # Park over the page, not a screen corner: Omarchy's Exposé hot corner would
+    # otherwise open an overlay and swallow the pointer events under test.
+    monitor=json.loads(subprocess.check_output(['hyprctl','monitors','-j']))[0]
+    lua(f'hl.dispatch(hl.dsp.cursor.move({{x={round(monitor["width"]/monitor["scale"]/2)},y={round(monitor["height"]/monitor["scale"]/2)}}}))')
 def pref(key,value): command({'type':'setPreference','key':key,'value':value})
 def bounds(): return json.loads((p/'bounds.json').read_text())
 def named(a,name): return next(v for v in a if v['name']==name)
@@ -33,7 +38,7 @@ def descendant(a,v,parent):
     return False
 samples=[]
 def check(label):
-    lua('hl.dispatch(hl.dsp.cursor.move({x=5,y=5}))')
+    park()
     time.sleep(.8)
     a=bounds(); h=named(a,'lumen-toolbar-host'); controls=named(a,'lumen-window-controls'); rail=named(a,'lumen-sidebar-host'); settings=named(a,'lumen-settings-host')
     assert h['height']==48, (label,h)
@@ -64,7 +69,7 @@ try:
         time.sleep(.1)
     assert pid
     lua(f'hl.dispatch(hl.dsp.focus({{window="address:{address}"}}))')
-    lua('hl.dispatch(hl.dsp.cursor.move({x=5,y=5}))')
+    park()
     time.sleep(2)
     command({'type':'openSettings'});pref('sidebarCollapsed',True)
     a=check('tiled-translucent');assert named(a,'lumen-sidebar-host')['width']==52
@@ -103,7 +108,7 @@ try:
     if page_down_before == 0 and page_down_after == 0:
         # The redesigned settings page fits at 950px; verify scrolling at a short window instead.
         lua(f'hl.dispatch(hl.dsp.window.resize({{x=900,y=500,window="address:{address}"}}))');time.sleep(1)
-        (p/'bounds.command').write_text('focus-settings');time.sleep(.4)
+        (p/'bounds.command').write_text('focus-settings-500');time.sleep(.4)
         subprocess.run(['wtype','-k','Page_Down'],check=True);time.sleep(.5)
         assert json.loads((p/'bounds.dom2').read_text())['scrollTop'] > 0
         subprocess.run(['wtype','-k','Page_Up','-k','Page_Up'],check=True);time.sleep(.5)
@@ -121,6 +126,34 @@ try:
         time.sleep(.5)
         assert 'command=OpenMenu' in (p/'launcher.log').read_text()
         subprocess.run(['wtype','-k','Escape'],check=True);time.sleep(.4)
+    # Minimal chrome: both chrome surfaces collapse to edge sensors and return on hover.
+    command({'type':'closeSettings'});time.sleep(.5)
+    c=next(c for c in clients() if c['pid']==pid)
+    pref('minimalChrome',True);time.sleep(1)
+    if pointer:
+        monitor=json.loads(subprocess.check_output(['hyprctl','monitors','-j']))[0]
+        width=str(round(monitor['width']/monitor['scale']));height=str(round(monitor['height']/monitor['scale']))
+        subprocess.run([pointer,str(c['at'][0]+500),str(c['at'][1]+300),width,height],check=True)
+        time.sleep(1)
+    park();time.sleep(1)
+    a=bounds()
+    assert named(a,'lumen-toolbar-host')['height']==8, named(a,'lumen-toolbar-host')
+    assert named(a,'lumen-sidebar-host')['width']==8, named(a,'lumen-sidebar-host')
+    if pointer:
+        monitor=json.loads(subprocess.check_output(['hyprctl','monitors','-j']))[0]
+        width=str(round(monitor['width']/monitor['scale']));height=str(round(monitor['height']/monitor['scale']))
+        def hover(x,y):
+            subprocess.run([pointer,str(c['at'][0]+x),str(c['at'][1]+y),width,height],check=True)
+            time.sleep(1)
+        hover(300,4)
+        assert named(bounds(),'lumen-toolbar-host')['height']==48
+        subprocess.run(['wtype','-k','Escape'],check=True);time.sleep(.5)
+        hover(4,200)
+        assert named(bounds(),'lumen-sidebar-host')['width']==180
+        hover(500,300)
+        a=bounds()
+        assert named(a,'lumen-toolbar-host')['height']==8 and named(a,'lumen-sidebar-host')['width']==8
+    pref('minimalChrome',False);time.sleep(1)
     subprocess.run(['grim','-g',f"{c['at'][0]},{c['at'][1]} {c['size'][0]}x{c['size'][1]}",str(OUT/'complete-window.png')],check=True)
     assert json.loads(state.read_text())['preferences']['sidebar_collapsed_width']==36
     print('PASS: launcher, tiled/floating bounds, translucency, sidebar resize, active-tab address',flush=True)

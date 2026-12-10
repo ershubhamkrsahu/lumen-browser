@@ -1,6 +1,8 @@
 export { Button } from './Button';
 export { accentStyle, contrastOn } from './color';
 export { ColorPicker } from './ColorPicker';
+export { Icon } from './Icon';
+export type { IconSize } from './Icon';
 export { IconButton } from './IconButton';
 export { ListRow } from './ListRow';
 export { Modal } from './Modal';
