@@ -64,6 +64,12 @@ const textSizeOptions = [
   { value: 'large', label: 'Larger' },
 ] as const;
 
+const homeDisplayOptions = [
+  { value: 'hover', label: 'On hover' },
+  { value: 'always', label: 'Always' },
+  { value: 'off', label: 'Off' },
+] as const;
+
 const layoutOptions = [
   { value: 'vertical', label: 'Sidebar' },
   { value: 'compact', label: 'Compact' },
@@ -514,12 +520,14 @@ function SettingsChrome({ state, bridge }: { state: BrowserState; bridge: Browse
     set('roundedCorners', false);
     set('restoreTabs', true);
     set('homeWallpaper', '');
-    set('homeShowFavorites', true);
-    set('homeShowHistory', true);
+    set('homeFavoritesMode', 'hover');
+    set('homeHistoryMode', 'hover');
     set('transparency', false);
   };
   const currentWallpaper = state.homeWallpaper ?? '';
   const customWallpapers = state.customWallpapers ?? [];
+  const favoritesMode = state.homeFavoritesMode ?? (state.homeShowFavorites === false ? 'off' : 'hover');
+  const historyMode = state.homeHistoryMode ?? (state.homeShowHistory === false ? 'off' : 'hover');
   return (
     <div className={shellClasses(state, `settings-page${state.minimalChrome ? ' top-flush' : ''}`)} style={shellStyle(state)}>
       <div className="settings-content">
@@ -575,11 +583,21 @@ function SettingsChrome({ state, bridge }: { state: BrowserState; bridge: Browse
         <section className="settings-section">
           <h2>Home page</h2>
           <div className="settings-card">
-            <SettingsRow label="Show favourites" description="Displays pinned bookmarks on the home page.">
-              <Switch checked={state.homeShowFavorites ?? true} onChange={(value) => set('homeShowFavorites', value)} label="Show favourites" />
+            <SettingsRow label="Favourites" description="Pinned bookmarks on the home page (bottom-left on hover).">
+              <SegmentedControl
+                label="Favourites"
+                value={favoritesMode}
+                options={homeDisplayOptions}
+                onChange={(value) => set('homeFavoritesMode', value)}
+              />
             </SettingsRow>
-            <SettingsRow label="Show history" description="Displays recently visited sites on the home page.">
-              <Switch checked={state.homeShowHistory ?? true} onChange={(value) => set('homeShowHistory', value)} label="Show history" />
+            <SettingsRow label="History" description="Recently visited sites on the home page (bottom-right on hover).">
+              <SegmentedControl
+                label="History"
+                value={historyMode}
+                options={homeDisplayOptions}
+                onChange={(value) => set('homeHistoryMode', value)}
+              />
             </SettingsRow>
             <SettingsRow label="Wallpaper" description="Includes royalty-free wallpapers or your own image." stacked>
               <div className="wallpaper-picker">

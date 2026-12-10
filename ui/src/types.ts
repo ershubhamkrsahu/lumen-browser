@@ -50,6 +50,8 @@ export interface BrowserState {
   searchProvider?: string;
   restoreTabs?: boolean;
   homeWallpaper?: string;
+  homeFavoritesMode?: 'hover' | 'always' | 'off';
+  homeHistoryMode?: 'hover' | 'always' | 'off';
   homeShowFavorites?: boolean;
   homeShowHistory?: boolean;
   customWallpapers?: string[];

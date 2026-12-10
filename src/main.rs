@@ -2630,9 +2630,7 @@ fn install_react_chrome(
         let hold = side_hold_until.clone();
         let app_weak = Rc::downgrade(browser);
         sidebar.webview().connect_leave_notify_event(move |_, event| {
-            if event.detail() != gtk::gdk::NotifyType::Inferior
-                && event.mode() == gtk::gdk::CrossingMode::Normal
-            {
+            if event.detail() != gtk::gdk::NotifyType::Inferior {
                 hover.set(false);
                 if let Some(app) = app_weak.upgrade() {
                     app.borrow_mut().sidebar_hovered = false;
@@ -2715,9 +2713,7 @@ fn install_react_chrome(
         let hold = top_hold_until.clone();
         let app_weak = Rc::downgrade(browser);
         toolbar_webview.connect_leave_notify_event(move |_, event| {
-            if event.detail() != gtk::gdk::NotifyType::Inferior
-                && event.mode() == gtk::gdk::CrossingMode::Normal
-            {
+            if event.detail() != gtk::gdk::NotifyType::Inferior {
                 hover.set(false);
                 if let Some(app) = app_weak.upgrade() {
                     app.borrow_mut().toolbar_hovered = false;
@@ -2776,6 +2772,7 @@ fn install_react_chrome(
     let docked_hbox_weak = docked_hbox.downgrade();
     let body_overlay_weak = body_overlay.downgrade();
     let views_weak = Rc::downgrade(&shell_views);
+    let was_minimal = Rc::new(std::cell::Cell::new(initial_prefs.minimal_chrome));
     gtk::glib::timeout_add_local(Duration::from_millis(16), move || {
         let (
             Some(app_rc),
@@ -2806,6 +2803,17 @@ fn install_react_chrome(
         let state_changed = {
             let mut app = app_rc.borrow_mut();
             let minimal = app.preferences.minimal_chrome;
+            if !was_minimal.get() && minimal {
+                top_gtk_hovered.set(false);
+                side_gtk_hovered.set(false);
+                top_hold_until.set(None);
+                side_hold_until.set(None);
+                app.toolbar_hovered = false;
+                app.sidebar_hovered = false;
+                app.chrome_focused = false;
+                app.chrome_popup_open = false;
+            }
+            was_minimal.set(minimal);
             let auto_toolbar = minimal;
             let tb_height = toolbar_height(&app.preferences);
             let is_collapsed_pref =
@@ -2851,6 +2859,9 @@ fn install_react_chrome(
                     }
                     if !win_pointer_inside.get() || px < 0 || py < 0 || px >= win_w || py >= win_h
                     {
+                        win_pointer_inside.set(false);
+                        top_gtk_hovered.set(false);
+                        side_gtk_hovered.set(false);
                         return Some((false, false, false, false));
                     }
                     let in_top_edge = py <= 6;
@@ -2879,6 +2890,14 @@ fn install_react_chrome(
                 .unwrap_or((false, false, false, false));
 
             let ptr_in_win = win_pointer_inside.get();
+            if ptr_in_win && !ptr_in_toolbar && !app.chrome_popup_open {
+                top_gtk_hovered.set(false);
+                app.toolbar_hovered = false;
+            }
+            if ptr_in_win && !ptr_in_sidebar {
+                side_gtk_hovered.set(false);
+                app.sidebar_hovered = false;
+            }
             let toolbar_visible = !auto_toolbar
                 || (ptr_in_win
                     && (top_gtk_hovered.get()
@@ -3437,7 +3456,10 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
                             eprintln!("POINTER_TRACE stage=gtk-popover-closed");
                         }
                         if let Some(app) = app.upgrade() {
-                            app.borrow_mut().chrome_popup_open = false;
+                            let mut app = app.borrow_mut();
+                            app.chrome_popup_open = false;
+                            app.chrome_focused = false;
+                            app.toolbar_hovered = false;
                         }
                     });
                     popup.set_pointing_to(&gtk::gdk::Rectangle::new(
@@ -3590,7 +3612,15 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
                         .is_some(),
                     "minimalChrome" | "minimalLumen" => value
                         .as_bool()
-                        .map(|v| app.preferences.minimal_chrome = v)
+                        .map(|v| {
+                            app.preferences.minimal_chrome = v;
+                            if v {
+                                app.chrome_focused = false;
+                                app.chrome_popup_open = false;
+                                app.toolbar_hovered = false;
+                                app.sidebar_hovered = false;
+                            }
+                        })
                         .is_some(),
                     "cornerRadius" => value
                         .as_u64()
@@ -3660,13 +3690,37 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
                         .filter(|v| is_valid_wallpaper_value(v))
                         .map(|v| app.preferences.home_wallpaper = v.to_string())
                         .is_some(),
+                    "homeFavoritesMode" => value
+                        .as_str()
+                        .filter(|v| matches!(*v, "hover" | "always" | "off"))
+                        .map(|v| {
+                            app.preferences.home_favorites_mode = v.to_string();
+                            app.preferences.home_show_favorites = v != "off";
+                        })
+                        .is_some(),
+                    "homeHistoryMode" => value
+                        .as_str()
+                        .filter(|v| matches!(*v, "hover" | "always" | "off"))
+                        .map(|v| {
+                            app.preferences.home_history_mode = v.to_string();
+                            app.preferences.home_show_history = v != "off";
+                        })
+                        .is_some(),
                     "homeShowFavorites" => value
                         .as_bool()
-                        .map(|v| app.preferences.home_show_favorites = v)
+                        .map(|v| {
+                            app.preferences.home_show_favorites = v;
+                            app.preferences.home_favorites_mode =
+                                if v { "hover" } else { "off" }.into();
+                        })
                         .is_some(),
                     "homeShowHistory" => value
                         .as_bool()
-                        .map(|v| app.preferences.home_show_history = v)
+                        .map(|v| {
+                            app.preferences.home_show_history = v;
+                            app.preferences.home_history_mode =
+                                if v { "hover" } else { "off" }.into();
+                        })
                         .is_some(),
                     _ => false,
                 };
@@ -3694,6 +3748,8 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
                         | "accent"
                         | "searchProvider"
                         | "homeWallpaper"
+                        | "homeFavoritesMode"
+                        | "homeHistoryMode"
                         | "homeShowFavorites"
                         | "homeShowHistory"
                 ) {
@@ -3798,6 +3854,8 @@ fn shell_state(browser: &Browser) -> serde_json::Value {
         "searchProvider": browser.search_provider,
         "restoreTabs": browser.preferences.restore_tabs,
         "homeWallpaper": browser.preferences.home_wallpaper,
+        "homeFavoritesMode": browser.preferences.home_favorites_mode,
+        "homeHistoryMode": browser.preferences.home_history_mode,
         "homeShowFavorites": browser.preferences.home_show_favorites,
         "homeShowHistory": browser.preferences.home_show_history,
         "customWallpapers": custom_wallpapers,
@@ -3810,17 +3868,29 @@ fn shell_state(browser: &Browser) -> serde_json::Value {
 
 fn show_react_settings(browser: &Rc<RefCell<Browser>>) {
     let views = browser.borrow().shell_views.clone();
-    let Some(_views) = views else { return };
-    let mut app = browser.borrow_mut();
-    for tab in &app.tabs {
-        if let Some(view) = tab.view.as_ref() {
-            view.webview().hide();
+    let Some(views) = views else { return };
+    {
+        let mut app = browser.borrow_mut();
+        app.chrome_focused = false;
+        app.chrome_popup_open = false;
+        app.toolbar_hovered = false;
+        app.sidebar_hovered = false;
+        for tab in &app.tabs {
+            if let Some(view) = tab.view.as_ref() {
+                view.webview().hide();
+            }
+        }
+        if let Some(host) = app.settings_host.as_ref() {
+            host.show_all();
+        }
+        app.settings_open = true;
+    }
+    {
+        let borrowed = views.borrow();
+        if let Some(settings) = borrowed.get(2) {
+            settings.webview().grab_focus();
         }
     }
-    if let Some(host) = app.settings_host.as_ref() {
-        host.show_all();
-    }
-    app.settings_open = true;
 }
 
 fn close_react_settings(browser: &Rc<RefCell<Browser>>) {
@@ -4400,6 +4470,25 @@ fn search_engine_name(provider: &str) -> &'static str {
     }
 }
 
+fn search_engine_svg(provider: &str) -> &'static str {
+    let lower = provider.to_ascii_lowercase();
+    if lower.contains("google") {
+        r##"<svg class="engine-svg" width="15" height="15" viewBox="0 0 18 18" aria-hidden="true"><path fill="#4285F4" d="M17.64 9.2c0-.64-.06-1.25-.16-1.84H9v3.48h4.84a4.14 4.14 0 0 1-1.8 2.72v2.26h2.91c1.7-1.57 2.69-3.88 2.69-6.62Z"/><path fill="#34A853" d="M9 18c2.43 0 4.47-.8 5.96-2.18l-2.91-2.26c-.8.54-1.83.86-3.05.86-2.35 0-4.34-1.58-5.05-3.71H.95v2.33A9 9 0 0 0 9 18Z"/><path fill="#FBBC05" d="M3.95 10.71A5.41 5.41 0 0 1 3.67 9c0-.59.1-1.17.28-1.71V4.96H.95A9 9 0 0 0 0 9c0 1.45.35 2.82.95 4.04l3-2.33Z"/><path fill="#EA4335" d="M9 3.58c1.32 0 2.51.45 3.44 1.35l2.58-2.59C13.46.89 11.43 0 9 0A9 9 0 0 0 .95 4.96l3 2.33C4.66 5.16 6.65 3.58 9 3.58Z"/></svg>"##
+    } else if lower.contains("duckduckgo") {
+        r##"<svg class="engine-svg" width="15" height="15" viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="8.5" fill="#DE5833"/><path fill="#FFF" d="M7.2 4.3c2.1 0 3.7 1.3 3.7 3.2 0 .7-.2 1.3-.5 1.8l2.5.4c.5.1.7.7.2 1-.7.5-1.7.7-2.6.6.1 1-.3 2.1-1.1 2.7H6.6c-.8-.9-1.2-2.2-1.2-3.7V7.4c0-1.8.8-3.1 1.8-3.1Z"/><circle cx="8.4" cy="7.2" r=".8" fill="#1F2937"/></svg>"##
+    } else if lower.contains("brave") {
+        r##"<svg class="engine-svg" width="15" height="15" viewBox="0 0 18 18" aria-hidden="true"><path fill="#FB542B" d="M9 1 2.6 3.5l1 7.3L9 17l5.4-6.2 1-7.3L9 1Z"/><path fill="#FFF" d="M9 4.2 5.4 6l.5 4.4L9 13.8l3.1-3.4.5-4.4L9 4.2Zm0 2.2 1.7.9-.3 2.1L9 10.9 7.6 9.4l-.3-2.1L9 6.4Z"/></svg>"##
+    } else if lower.contains("startpage") {
+        r##"<svg class="engine-svg" width="15" height="15" viewBox="0 0 18 18" aria-hidden="true"><circle cx="8.2" cy="8.2" r="5.3" fill="none" stroke="#6573FF" stroke-width="2.1"/><path stroke="#6573FF" stroke-width="2.1" stroke-linecap="round" d="m12.2 12.2 3.8 3.8"/><circle cx="8.2" cy="8.2" r="2.1" fill="#6573FF"/></svg>"##
+    } else if lower.contains("kagi") {
+        r##"<svg class="engine-svg" width="15" height="15" viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="8" fill="#FFB319"/><path fill="#1E293B" d="M5.5 11.8c0-2.5 1.8-4.5 3.9-4.5 1.7 0 3.1 1.2 3.1 2.9 0 1.3-.9 2.3-2.2 2.3-.9 0-1.7-.6-1.8-1.5-.1-.7.4-1.3 1-1.3.4 0 .7.2.8.6h1c-.1-.9-.9-1.5-1.9-1.5-1.2 0-2.2 1-2.2 2.4 0 1.4 1.1 2.5 2.6 2.5 1.9 0 3.4-1.5 3.4-3.6 0-2.4-2-4.2-4.6-4.2-3 0-5.1 2.4-5.1 5.9h2Z"/></svg>"##
+    } else if lower.contains("bing") {
+        r##"<svg class="engine-svg" width="15" height="15" viewBox="0 0 18 18" aria-hidden="true"><path fill="#008373" d="M3.6 1.8 6.4 2.8v9.8l4.4-2.5-2.1-1-1.3-3.2 6.8 2.4v3.4L6.4 16.2 3.6 14.6V1.8Z"/></svg>"##
+    } else {
+        r##"<svg class="engine-svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>"##
+    }
+}
+
 fn home_wallpaper_path(spec: &str) -> Option<String> {
     if let Some(name) = spec.strip_prefix("preset:").and_then(safe_wallpaper_filename) {
         return Some(format!("wallpapers/{name}"));
@@ -4429,10 +4518,24 @@ fn render_home_page(browser: &Rc<RefCell<Browser>>) -> String {
         history,
         is_private,
         wallpaper,
-        show_favorites,
-        show_history,
+        favorites_mode,
+        history_mode,
     ) = {
         let app = browser.borrow();
+        let fav_mode = if !app.preferences.home_show_favorites
+            && app.preferences.home_favorites_mode == "hover"
+        {
+            "off".to_string()
+        } else {
+            app.preferences.home_favorites_mode.clone()
+        };
+        let hist_mode = if !app.preferences.home_show_history
+            && app.preferences.home_history_mode == "hover"
+        {
+            "off".to_string()
+        } else {
+            app.preferences.home_history_mode.clone()
+        };
         (
             app.preferences.theme.clone(),
             app.preferences.accent.clone(),
@@ -4441,11 +4544,12 @@ fn render_home_page(browser: &Rc<RefCell<Browser>>) -> String {
             app.history.clone(),
             app.private_mode,
             app.preferences.home_wallpaper.clone(),
-            app.preferences.home_show_favorites,
-            app.preferences.home_show_history,
+            fav_mode,
+            hist_mode,
         )
     };
     let engine_name = search_engine_name(&provider);
+    let engine_svg = search_engine_svg(&provider);
     let theme_class = match theme.as_str() {
         "light" => "theme-light",
         "dark" => "theme-dark",
@@ -4454,7 +4558,7 @@ fn render_home_page(browser: &Rc<RefCell<Browser>>) -> String {
     let wallpaper_url = home_wallpaper_path(&wallpaper);
     let has_wallpaper = wallpaper_url.is_some();
 
-    let favorites_html = if show_favorites {
+    let (inline_favorites_html, dock_favorites_html) = if favorites_mode != "off" {
         let mut links = Vec::<(String, String)>::new();
         for bm in bookmarks.iter().take(8) {
             if bm.url.starts_with("https://")
@@ -4498,10 +4602,12 @@ fn render_home_page(browser: &Rc<RefCell<Browser>>) -> String {
         let hint = if has_saved {
             ""
         } else {
-            r#"<span class="section-hint">Ctrl+D to save a site</span>"#
+            r#"<span class="section-hint">Ctrl+D to save</span>"#
         };
-        format!(
-            r#"<section class="home-section" aria-label="Favourites">
+        if favorites_mode == "always" {
+            (
+                format!(
+                    r#"<section class="home-section" aria-label="Favourites">
         <div class="section-head">
           <h2>Favourites</h2>
           {hint}
@@ -4510,12 +4616,38 @@ fn render_home_page(browser: &Rc<RefCell<Browser>>) -> String {
           {tiles}
         </div>
       </section>"#
-        )
+                ),
+                String::new(),
+            )
+        } else {
+            (
+                String::new(),
+                format!(
+                    r#"<div class="corner-dock corner-left" aria-label="Favourites">
+    <div class="dock-sheet">
+      <div class="dock-panel">
+        <div class="section-head">
+          <h2>Favourites</h2>
+          {hint}
+        </div>
+        <div class="dock-fav-grid">
+          {tiles}
+        </div>
+      </div>
+    </div>
+    <button type="button" class="dock-pill">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+      <span>Favourites</span>
+    </button>
+  </div>"#
+                ),
+            )
+        }
     } else {
-        String::new()
+        (String::new(), String::new())
     };
 
-    let history_html = if show_history {
+    let (inline_history_html, dock_history_html) = if history_mode != "off" {
         let mut seen = std::collections::HashSet::new();
         let mut items = Vec::<(String, String)>::new();
         for entry in history.iter().rev() {
@@ -4555,8 +4687,10 @@ fn render_home_page(browser: &Rc<RefCell<Browser>>) -> String {
                 .collect::<Vec<_>>()
                 .join("\n          ")
         };
-        format!(
-            r#"<section class="home-section" aria-label="History">
+        if history_mode == "always" {
+            (
+                format!(
+                    r#"<section class="home-section" aria-label="History">
         <div class="section-head">
           <h2>History</h2>
         </div>
@@ -4564,9 +4698,34 @@ fn render_home_page(browser: &Rc<RefCell<Browser>>) -> String {
           {body}
         </div>
       </section>"#
-        )
+                ),
+                String::new(),
+            )
+        } else {
+            (
+                String::new(),
+                format!(
+                    r#"<div class="corner-dock corner-right" aria-label="History">
+    <div class="dock-sheet">
+      <div class="dock-panel dock-panel-history">
+        <div class="section-head">
+          <h2>History</h2>
+        </div>
+        <div class="glass-list">
+          {body}
+        </div>
+      </div>
+    </div>
+    <button type="button" class="dock-pill">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+      <span>History</span>
+    </button>
+  </div>"#
+                ),
+            )
+        }
     } else {
-        String::new()
+        (String::new(), String::new())
     };
 
     let provider_json = serde_json::to_string(&provider).unwrap_or_else(|_| {
@@ -4735,7 +4894,10 @@ fn render_home_page(browser: &Rc<RefCell<Browser>>) -> String {
   }}
   .engine-pill {{
     flex: 0 0 auto;
-    padding: 5px 10px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 10px 5px 8px;
     border-radius: 9px;
     background: rgba(128, 134, 150, 0.16);
     border: 1px solid var(--hairline);
@@ -4743,6 +4905,10 @@ fn render_home_page(browser: &Rc<RefCell<Browser>>) -> String {
     font-size: 12px;
     font-weight: 500;
     letter-spacing: -0.01em;
+  }}
+  .engine-svg {{
+    display: block;
+    flex: 0 0 auto;
   }}
   .search-input {{
     flex: 1;
@@ -4921,6 +5087,82 @@ fn render_home_page(browser: &Rc<RefCell<Browser>>) -> String {
     font-size: 13px;
     text-align: center;
   }}
+  .corner-dock {{
+    position: fixed;
+    bottom: 20px;
+    z-index: 5;
+  }}
+  .corner-left {{ left: 20px; }}
+  .corner-right {{ right: 20px; }}
+  .dock-pill {{
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    height: 34px;
+    padding: 0 13px;
+    background: var(--glass);
+    border: 1px solid var(--hairline);
+    border-radius: 999px;
+    box-shadow: var(--specular), 0 8px 24px rgba(0, 0, 0, 0.18);
+    backdrop-filter: blur(22px) saturate(160%);
+    color: var(--muted);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: color 150ms ease, background-color 150ms ease, border-color 150ms ease;
+  }}
+  .corner-dock:hover .dock-pill,
+  .corner-dock:focus-within .dock-pill {{
+    color: var(--text);
+    background: var(--glass-hover);
+    border-color: var(--ring);
+  }}
+  .dock-sheet {{
+    position: absolute;
+    bottom: 100%;
+    padding-bottom: 10px;
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(8px) scale(0.985);
+    transition: opacity 180ms cubic-bezier(0.22, 1, 0.36, 1), transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  }}
+  .corner-left .dock-sheet {{
+    left: 0;
+    transform-origin: bottom left;
+  }}
+  .corner-right .dock-sheet {{
+    right: 0;
+    transform-origin: bottom right;
+  }}
+  .corner-dock:hover .dock-sheet,
+  .corner-dock:focus-within .dock-sheet {{
+    opacity: 1;
+    pointer-events: auto;
+    transform: translateY(0) scale(1);
+  }}
+  .dock-panel {{
+    width: min(360px, calc(100vw - 40px));
+    max-height: min(62vh, 420px);
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 14px;
+    background: var(--glass);
+    border: 1px solid var(--hairline);
+    border-radius: 16px;
+    box-shadow: var(--specular), 0 22px 48px rgba(0, 0, 0, 0.34);
+    backdrop-filter: blur(30px) saturate(180%);
+  }}
+  .dock-panel-history {{
+    width: min(390px, calc(100vw - 40px));
+  }}
+  .dock-fav-grid {{
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }}
 </style>
 </head>
 <body>
@@ -4932,13 +5174,15 @@ fn render_home_page(browser: &Rc<RefCell<Browser>>) -> String {
       <h1>Where to next?</h1>
     </div>
     <form class="search-form" id="home-search">
-      <span class="engine-pill">{engine_name}</span>
+      <span class="engine-pill">{engine_svg}<span>{engine_name}</span></span>
       <input class="search-input" id="home-query" type="text" autofocus placeholder="Search with {engine_name} or enter address" aria-label="Search or enter address" />
       <button class="search-submit" type="submit">Go</button>
     </form>
-    {favorites_html}
-    {history_html}
+    {inline_favorites_html}
+    {inline_history_html}
   </main>
+  {dock_favorites_html}
+  {dock_history_html}
   <script>
     const provider = {provider_json};
     document.getElementById('home-search').addEventListener('submit', (e) => {{
@@ -4966,9 +5210,12 @@ fn render_home_page(browser: &Rc<RefCell<Browser>>) -> String {
             String::new()
         },
         badge_text = escape_html(badge_text),
+        engine_svg = engine_svg,
         engine_name = escape_html(engine_name),
-        favorites_html = favorites_html,
-        history_html = history_html,
+        inline_favorites_html = inline_favorites_html,
+        inline_history_html = inline_history_html,
+        dock_favorites_html = dock_favorites_html,
+        dock_history_html = dock_history_html,
         provider_json = provider_json,
     )
 }
