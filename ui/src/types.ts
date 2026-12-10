@@ -7,6 +7,7 @@ export interface BrowserTab {
   title: string;
   host: string;
   url: string;
+  faviconDataUrl?: string | null;
   workspaceId: string;
   active?: boolean;
   pinned?: boolean;
@@ -27,15 +28,19 @@ export interface BrowserState {
   isLoading: boolean;
   isPrivate: boolean;
   sidebarCollapsed: boolean;
+  sidebarRevealed?: boolean;
   sidebarHover?: boolean;
   sidebarWidth?: number;
+  sidebarCollapsedWidth?: number;
   addressHover?: boolean;
+  toolbarRevealed?: boolean;
   transparency?: boolean;
   layout: LayoutMode;
   theme: Theme;
   accent: string;
   sidebarSide: 'left' | 'right';
   density: 'compact' | 'comfortable';
+  textSize?: 'default' | 'large';
   settingsOpen: boolean;
   recentlyClosedCount?: number;
   downloads: Download[];

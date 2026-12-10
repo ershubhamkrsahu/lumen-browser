@@ -23,12 +23,16 @@ pub struct Preferences {
     pub sidebar_hover: bool,
     #[serde(default = "default_sidebar_width")]
     pub sidebar_width: u16,
+    #[serde(default = "default_sidebar_collapsed_width")]
+    pub sidebar_collapsed_width: u16,
     #[serde(default)]
     pub address_hover: bool,
     #[serde(default)]
     pub transparency: bool,
     #[serde(default = "default_density")]
     pub density: String,
+    #[serde(default = "default_text_size")]
+    pub text_size: String,
 }
 
 fn default_zoom() -> f64 {
@@ -50,8 +54,14 @@ fn default_sidebar_side() -> String {
 fn default_density() -> String {
     "comfortable".into()
 }
+fn default_text_size() -> String {
+    "default".into()
+}
 fn default_sidebar_width() -> u16 {
     240
+}
+fn default_sidebar_collapsed_width() -> u16 {
+    36
 }
 
 impl Default for Preferences {
@@ -66,9 +76,11 @@ impl Default for Preferences {
             sidebar_collapsed: false,
             sidebar_hover: false,
             sidebar_width: default_sidebar_width(),
+            sidebar_collapsed_width: default_sidebar_collapsed_width(),
             address_hover: false,
             transparency: false,
             density: default_density(),
+            text_size: default_text_size(),
         }
     }
 }
@@ -342,6 +354,7 @@ mod preference_tests {
         assert_eq!(data.preferences.theme, "system");
         assert_eq!(data.preferences.layout, "vertical");
         assert_eq!(data.preferences.density, "comfortable");
+        assert_eq!(data.preferences.text_size, "default");
         assert_eq!(data.preferences.sidebar_width, 240);
         assert!(!data.preferences.address_hover);
         assert!(!data.preferences.transparency);
@@ -359,6 +372,7 @@ mod preference_tests {
         data.preferences.address_hover = true;
         data.preferences.transparency = true;
         data.preferences.density = "compact".into();
+        data.preferences.text_size = "large".into();
 
         let saved = encode_data(&data).expect("serialize profile");
         let restored = decode_data(&saved).expect("restore profile");
@@ -371,6 +385,7 @@ mod preference_tests {
         assert!(restored.preferences.address_hover);
         assert!(restored.preferences.transparency);
         assert_eq!(restored.preferences.density, "compact");
+        assert_eq!(restored.preferences.text_size, "large");
     }
 }
 

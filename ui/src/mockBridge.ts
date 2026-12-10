@@ -1,4 +1,5 @@
 import type { BrowserBridge, BrowserCommand, BrowserState } from './types';
+import { normalizeMockAddress } from './addressSubmission';
 
 const seed: BrowserState = {
   tabs: [
@@ -11,7 +12,7 @@ const seed: BrowserState = {
   ],
   workspaces: [{ id: 'research', name: 'Research', color: '#6366F1' }, { id: 'work', name: 'Work', color: '#22C55E' }],
   activeWorkspaceId: 'research', canBack: true, canForward: false, isLoading: false, isPrivate: false,
-  sidebarCollapsed: false, layout: 'vertical', theme: 'dark', accent: '#6366F1', sidebarSide: 'left', density: 'comfortable', settingsOpen: false,
+  sidebarCollapsed: false, sidebarRevealed: false, sidebarCollapsedWidth: 36, layout: 'vertical', theme: 'dark', accent: '#6366F1', sidebarSide: 'left', density: 'comfortable', textSize: 'default', settingsOpen: false,
   downloads: [{ id: '1', name: 'rust-book.pdf', progress: 0.72, bytes: '2.1 / 2.9 MB' }],
   engine: { trackerCount: 12, sandbox: true, memoryMiB: 261 },
 };
@@ -44,12 +45,26 @@ export class MockBridge implements BrowserBridge {
         const id = `tab-${Date.now()}`; this.state.tabs = this.state.tabs.map((tab) => ({ ...tab, active: false }));
         this.state.tabs.push({ id, title: 'New tab', host: 'duckduckgo.com', url: command.url ?? 'https://duckduckgo.com', workspaceId: this.state.activeWorkspaceId, active: true }); break;
       }
-      case 'navigate': if (active) { active.url = command.url; active.host = new URL(command.url).host || command.url; active.title = active.host; } break;
+      case 'navigate': if (active) { const url = normalizeMockAddress(command.url); if (url) { active.url = url; active.host = new URL(url).host || url; active.title = active.host; } } break;
       case 'reload': if (active) active.loading = true; window.setTimeout(() => { if (active) active.loading = false; this.emit(); }, 400); break;
       case 'back': this.state.canBack = false; break;
       case 'forward': this.state.canForward = true; break;
       case 'stop': this.state.isLoading = false; break;
-      case 'setPreference': if (command.key === 'layout') this.state.layout = command.value as BrowserState['layout']; if (command.key === 'theme') this.state.theme = command.value as BrowserState['theme']; break;
+      case 'setPreference': {
+        const key = command.key as keyof BrowserState;
+        if (key === 'theme') this.state.theme = command.value as BrowserState['theme'];
+        else if (key === 'layout') this.state.layout = command.value as BrowserState['layout'];
+        else if (key === 'accent') this.state.accent = String(command.value);
+        else if (key === 'sidebarSide') this.state.sidebarSide = command.value as BrowserState['sidebarSide'];
+        else if (key === 'density') this.state.density = command.value as BrowserState['density'];
+        else if (key === 'textSize') this.state.textSize = command.value as BrowserState['textSize'];
+        else if (key === 'sidebarCollapsed') this.state.sidebarCollapsed = Boolean(command.value);
+        else if (key === 'sidebarHover') this.state.sidebarHover = Boolean(command.value);
+        else if (key === 'sidebarWidth') this.state.sidebarWidth = Number(command.value);
+        else if (key === 'addressHover') this.state.addressHover = Boolean(command.value);
+        else if (key === 'transparency') this.state.transparency = Boolean(command.value);
+        break;
+      }
       case 'toggleDevTools': break;
       case 'openSettings': this.state.settingsOpen = true; break;
       case 'closeSettings': this.state.settingsOpen = false; break;
