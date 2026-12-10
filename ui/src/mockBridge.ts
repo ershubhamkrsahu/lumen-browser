@@ -12,7 +12,7 @@ const seed: BrowserState = {
   ],
   workspaces: [{ id: 'research', name: 'Research', color: '#6366F1' }, { id: 'work', name: 'Work', color: '#22C55E' }],
   activeWorkspaceId: 'research', canBack: true, canForward: false, isLoading: false, isPrivate: false,
-  sidebarCollapsed: false, sidebarRevealed: false, sidebarCollapsedWidth: 36, layout: 'vertical', theme: 'dark', accent: '#6366F1', sidebarSide: 'left', density: 'comfortable', textSize: 'default', searchProvider: 'https://duckduckgo.com/?q={query}', settingsOpen: false, minimalChrome: false,
+  sidebarCollapsed: false, sidebarRevealed: false, sidebarCollapsedWidth: 36, layout: 'vertical', theme: 'dark', accent: '#6366F1', sidebarSide: 'left', density: 'comfortable', textSize: 'default', searchProvider: 'https://duckduckgo.com/?q={query}', restoreTabs: true, settingsOpen: false, minimalChrome: false,
   cornerRadius: 10, cornerTopLeft: true, cornerTopRight: true, cornerBottomLeft: false, cornerBottomRight: false,
   downloads: [{ id: '1', name: 'rust-book.pdf', progress: 0.72, bytes: '2.1 / 2.9 MB' }],
   engine: { trackerCount: 12, sandbox: true, memoryMiB: 261 },
@@ -70,6 +70,7 @@ export class MockBridge implements BrowserBridge {
         else if (key === 'cornerBottomLeft') this.state.cornerBottomLeft = Boolean(command.value);
         else if (key === 'cornerBottomRight') this.state.cornerBottomRight = Boolean(command.value);
         else if (key === 'searchProvider') this.state.searchProvider = String(command.value);
+        else if (key === 'restoreTabs') this.state.restoreTabs = Boolean(command.value);
         else if (key === 'transparency') this.state.transparency = Boolean(command.value);
         break;
       }

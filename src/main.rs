@@ -300,9 +300,22 @@ fn main() -> wry::Result<()> {
     content.set_vexpand(true);
     content.set_hexpand(true);
     root.pack_start(&content, true, true, 0);
-    let data = load_data().unwrap_or_else(|| {
-        PersistentData::from_session(SessionState::new(fixture_url("page-a.html")))
+    let cli_url = startup_url();
+    let has_test_mode = std::env::var_os("LUMEN_ACCEPTANCE").is_some()
+        || std::env::var_os("LUMEN_UI_DEMO").is_some()
+        || std::env::var_os("LUMEN_BENCHMARK").is_some()
+        || std::env::var_os("LUMEN_HTTPS_CHECK").is_some();
+    let default_start_url = if has_test_mode || !network_enabled() {
+        fixture_url("page-a.html")
+    } else {
+        lumen_browser::HOME_PAGE_URL.to_string()
+    };
+    let mut data = load_data().unwrap_or_else(|| {
+        PersistentData::from_session(SessionState::new(default_start_url.clone()))
     });
+    if cli_url.is_none() && !data.preferences.restore_tabs {
+        data.session = SessionState::new(lumen_browser::HOME_PAGE_URL);
+    }
     let session = data.session;
     let active_index = session.active.min(session.tabs.len().saturating_sub(1));
     let active_state = session.tabs.get(active_index).cloned();
@@ -313,11 +326,11 @@ fn main() -> wry::Result<()> {
         session.active = 0;
     }
     let active_id = active_state.as_ref().map(|state| state.id).unwrap_or(1);
-    let active_url = startup_url()
+    let active_url = cli_url
         .or_else(|| {
             active_state
                 .map(|state| state.url)
-                .or_else(|| Some(fixture_url("page-a.html")))
+                .or_else(|| Some(default_start_url))
         })
         .unwrap();
     let restored_background = session.tabs.iter().skip(1).cloned().collect::<Vec<_>>();
@@ -2066,9 +2079,9 @@ fn search_home_url(search_provider: &str) -> String {
     "https://duckduckgo.com/".into()
 }
 
-fn new_tab_url(browser: &Rc<RefCell<Browser>>) -> String {
+fn new_tab_url(_browser: &Rc<RefCell<Browser>>) -> String {
     if network_enabled() {
-        search_home_url(&browser.borrow().search_provider)
+        lumen_browser::HOME_PAGE_URL.to_string()
     } else {
         fixture_url("page-b.html")
     }
@@ -3449,6 +3462,10 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
                         })
                         .map(|v| app.search_provider = v.to_string())
                         .is_some(),
+                    "restoreTabs" => value
+                        .as_bool()
+                        .map(|v| app.preferences.restore_tabs = v)
+                        .is_some(),
                     _ => false,
                 };
                 if changed {
@@ -3506,6 +3523,7 @@ fn shell_state(browser: &Browser) -> serde_json::Value {
         "density":browser.preferences.density,
         "textSize":browser.preferences.text_size,
         "searchProvider":browser.search_provider,
+        "restoreTabs":browser.preferences.restore_tabs,
         "settingsOpen": browser.settings_open,
         "downloads":browser.downloads.iter().map(|download| serde_json::json!({
             "id": download.id.to_string(), "name": download.name,
@@ -4077,7 +4095,343 @@ fn dismiss_download(browser: &Rc<RefCell<Browser>>, id: u64) {
     refresh_downloads_window(browser);
 }
 
+fn escape_html(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn search_engine_name(provider: &str) -> &'static str {
+    let lower = provider.to_ascii_lowercase();
+    if lower.contains("google") {
+        "Google"
+    } else if lower.contains("brave") {
+        "Brave"
+    } else if lower.contains("startpage") {
+        "Startpage"
+    } else if lower.contains("kagi") {
+        "Kagi"
+    } else if lower.contains("bing") {
+        "Bing"
+    } else if lower.contains("duckduckgo") {
+        "DuckDuckGo"
+    } else {
+        "Search"
+    }
+}
+
+fn render_home_page(browser: &Rc<RefCell<Browser>>) -> String {
+    let (theme, accent, provider, bookmarks, is_private) = {
+        let app = browser.borrow();
+        (
+            app.preferences.theme.clone(),
+            app.preferences.accent.clone(),
+            app.search_provider.clone(),
+            app.bookmarks.clone(),
+            app.private_mode,
+        )
+    };
+    let engine_name = search_engine_name(&provider);
+    let theme_class = match theme.as_str() {
+        "light" => "theme-light",
+        "dark" => "theme-dark",
+        _ => "theme-system",
+    };
+    let mut links = Vec::<(String, String)>::new();
+    for bm in bookmarks.iter().take(6) {
+        if allowed_navigation(&bm.url) {
+            let label = if bm.title.trim().is_empty() {
+                bm.url.clone()
+            } else {
+                bm.title.clone()
+            };
+            links.push((label, bm.url.clone()));
+        }
+    }
+    if links.is_empty() {
+        links.push((engine_name.to_string(), search_home_url(&provider)));
+        links.push(("GitHub".to_string(), "https://github.com/".to_string()));
+        links.push(("Docs.rs".to_string(), "https://docs.rs/".to_string()));
+        links.push(("Wikipedia".to_string(), "https://www.wikipedia.org/".to_string()));
+    }
+    let cards_html = links
+        .into_iter()
+        .map(|(title, url)| {
+            let host = url
+                .strip_prefix("https://")
+                .or_else(|| url.strip_prefix("http://"))
+                .unwrap_or(&url)
+                .split('/')
+                .next()
+                .unwrap_or(&url);
+            let initial = title
+                .chars()
+                .next()
+                .map(|c| c.to_ascii_uppercase().to_string())
+                .unwrap_or_else(|| "L".into());
+            format!(
+                r#"<a class="shortcut" href="{href}"><span class="shortcut-badge">{initial}</span><span class="shortcut-meta"><strong>{title}</strong><small>{host}</small></span></a>"#,
+                href = escape_html(&url),
+                initial = escape_html(&initial),
+                title = escape_html(&title),
+                host = escape_html(host),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n        ");
+
+    let provider_json = serde_json::to_string(&provider).unwrap_or_else(|_| {
+        serde_json::to_string(lumen_browser::DEFAULT_SEARCH_PROVIDER).unwrap()
+    });
+    let badge_text = if is_private {
+        "Lumen · Private"
+    } else {
+        "Lumen"
+    };
+
+    format!(
+        r#"<!doctype html>
+<html lang="en" class="{theme_class}" style="--accent: {accent};">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Home — Lumen</title>
+<style>
+  :root, .theme-dark {{
+    color-scheme: dark;
+    --bg: #0c0d0f;
+    --surface: #15171b;
+    --surface-hover: #1d2026;
+    --border: rgba(255, 255, 255, 0.09);
+    --text: #f3f4f6;
+    --muted: #9aa1ac;
+    --soft: color-mix(in srgb, var(--accent) 18%, transparent);
+    --ring: color-mix(in srgb, var(--accent) 55%, transparent);
+  }}
+  .theme-light {{
+    color-scheme: light;
+    --bg: #f4f5f7;
+    --surface: #ffffff;
+    --surface-hover: #eceef2;
+    --border: rgba(0, 0, 0, 0.09);
+    --text: #111318;
+    --muted: #5c6470;
+    --soft: color-mix(in srgb, var(--accent) 14%, transparent);
+    --ring: color-mix(in srgb, var(--accent) 55%, transparent);
+  }}
+  @media (prefers-color-scheme: light) {{
+    .theme-system {{
+      color-scheme: light;
+      --bg: #f4f5f7;
+      --surface: #ffffff;
+      --surface-hover: #eceef2;
+      --border: rgba(0, 0, 0, 0.09);
+      --text: #111318;
+      --muted: #5c6470;
+      --soft: color-mix(in srgb, var(--accent) 14%, transparent);
+      --ring: color-mix(in srgb, var(--accent) 55%, transparent);
+    }}
+  }}
+  * {{ box-sizing: border-box; }}
+  html, body {{
+    margin: 0;
+    min-height: 100%;
+    background: radial-gradient(circle at 50% 18%, var(--soft), transparent 48%), var(--bg);
+    color: var(--text);
+    font-family: Inter, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }}
+  body {{
+    display: grid;
+    place-items: center;
+    padding: 32px 20px;
+  }}
+  main {{
+    width: min(640px, 100%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 24px;
+  }}
+  .hero {{
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    text-align: center;
+  }}
+  .eyebrow {{
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: var(--soft);
+    color: var(--accent);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }}
+  h1 {{
+    margin: 0;
+    font-size: 32px;
+    font-weight: 600;
+    letter-spacing: -0.03em;
+  }}
+  .search-form {{
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 8px 6px 14px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.14);
+  }}
+  .search-form:focus-within {{
+    border-color: var(--ring);
+    box-shadow: 0 0 0 3px var(--soft), 0 12px 32px rgba(0, 0, 0, 0.16);
+  }}
+  .engine-pill {{
+    flex: 0 0 auto;
+    padding: 4px 9px;
+    border-radius: 8px;
+    background: var(--soft);
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 600;
+  }}
+  .search-input {{
+    flex: 1;
+    min-width: 0;
+    height: 36px;
+    border: 0;
+    outline: 0;
+    background: transparent;
+    color: var(--text);
+    font-size: 15px;
+    font-family: inherit;
+  }}
+  .search-input::placeholder {{ color: var(--muted); }}
+  .search-submit {{
+    height: 34px;
+    padding: 0 14px;
+    border: 0;
+    border-radius: 9px;
+    background: var(--accent);
+    color: #fff;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+  }}
+  .shortcuts {{
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 10px;
+  }}
+  .shortcut {{
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    color: inherit;
+    text-decoration: none;
+    transition: background-color 140ms ease, border-color 140ms ease;
+  }}
+  .shortcut:hover {{
+    background: var(--surface-hover);
+    border-color: var(--ring);
+  }}
+  .shortcut-badge {{
+    display: grid;
+    place-items: center;
+    flex: 0 0 30px;
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    background: var(--soft);
+    color: var(--accent);
+    font-weight: 600;
+    font-size: 13px;
+  }}
+  .shortcut-meta {{
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+  }}
+  .shortcut-meta strong {{
+    font-size: 13px;
+    font-weight: 500;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }}
+  .shortcut-meta small {{
+    font-size: 11px;
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }}
+</style>
+</head>
+<body>
+  <main>
+    <div class="hero">
+      <span class="eyebrow">{badge_text}</span>
+      <h1>Where to next?</h1>
+    </div>
+    <form class="search-form" id="home-search">
+      <span class="engine-pill">{engine_name}</span>
+      <input class="search-input" id="home-query" type="text" autofocus placeholder="Search with {engine_name} or enter address" aria-label="Search or enter address" />
+      <button class="search-submit" type="submit">Go</button>
+    </form>
+    <section class="shortcuts" aria-label="Quick links">
+        {cards_html}
+    </section>
+  </main>
+  <script>
+    const provider = {provider_json};
+    document.getElementById('home-search').addEventListener('submit', (e) => {{
+      e.preventDefault();
+      const raw = document.getElementById('home-query').value.trim();
+      if (!raw) return;
+      if (/^https?:\/\//i.test(raw)) {{
+        window.location.href = raw;
+        return;
+      }}
+      if (!/\s/.test(raw) && (raw === 'localhost' || raw.startsWith('localhost:') || raw.includes('.'))) {{
+        window.location.href = 'https://' + raw;
+        return;
+      }}
+      window.location.href = provider.replace('{{query}}', encodeURIComponent(raw).replace(/%20/g, '+'));
+    }});
+  </script>
+</body>
+</html>"#,
+        theme_class = theme_class,
+        accent = escape_html(&accent),
+        badge_text = escape_html(badge_text),
+        engine_name = escape_html(engine_name),
+        cards_html = cards_html,
+        provider_json = provider_json,
+    )
+}
+
 fn build_view(browser: &Rc<RefCell<Browser>>, id: u64, url: &str, content: &gtk::Box) -> WebView {
+    let app_for_home = Rc::clone(browser);
     let app_for_page = Rc::clone(browser);
     let app_for_title = Rc::clone(browser);
     let app_for_nav = Rc::clone(browser);
@@ -4085,6 +4439,14 @@ fn build_view(browser: &Rc<RefCell<Browser>>, id: u64, url: &str, content: &gtk:
     let app_for_download = Rc::clone(browser);
     let view = WebViewBuilder::new()
         .with_focused(false)
+        .with_custom_protocol("lumen".into(), move |_id, _request| {
+            let body = render_home_page(&app_for_home).into_bytes();
+            wry::http::Response::builder()
+                .status(200)
+                .header("Content-Type", "text/html; charset=utf-8")
+                .body(Cow::Owned(body))
+                .unwrap()
+        })
         .with_download_started_handler(move |source, destination| {
             let suggested = destination
                 .file_name()
@@ -4622,6 +4984,9 @@ fn navigate_from_address(browser: &Rc<RefCell<Browser>>) {
     });
 }
 fn allowed_navigation(url: &str) -> bool {
+    if url == lumen_browser::HOME_PAGE_URL || url == "lumen://home/" {
+        return true;
+    }
     if url.starts_with("file://") {
         let candidate = PathBuf::from(url.trim_start_matches("file://"));
         let fixture_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures");

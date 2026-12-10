@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub const DEFAULT_SEARCH_PROVIDER: &str = "https://duckduckgo.com/?q={query}";
+pub const HOME_PAGE_URL: &str = "lumen://home";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Preferences {
@@ -45,6 +46,8 @@ pub struct Preferences {
     pub corner_bottom_left: bool,
     #[serde(default)]
     pub corner_bottom_right: bool,
+    #[serde(default = "default_restore_tabs")]
+    pub restore_tabs: bool,
 }
 
 fn default_zoom() -> f64 {
@@ -84,6 +87,9 @@ fn default_corner_top_left() -> bool {
 fn default_corner_top_right() -> bool {
     true
 }
+fn default_restore_tabs() -> bool {
+    true
+}
 
 impl Default for Preferences {
     fn default() -> Self {
@@ -108,6 +114,7 @@ impl Default for Preferences {
             corner_top_right: default_corner_top_right(),
             corner_bottom_left: false,
             corner_bottom_right: false,
+            restore_tabs: default_restore_tabs(),
         }
     }
 }
@@ -391,6 +398,7 @@ mod preference_tests {
         assert!(data.preferences.corner_top_right);
         assert!(!data.preferences.corner_bottom_left);
         assert!(!data.preferences.corner_bottom_right);
+        assert!(data.preferences.restore_tabs);
     }
 
     #[test]
@@ -410,6 +418,7 @@ mod preference_tests {
         data.preferences.corner_radius = 16;
         data.preferences.corner_top_left = false;
         data.preferences.corner_bottom_right = true;
+        data.preferences.restore_tabs = false;
 
         let saved = encode_data(&data).expect("serialize profile");
         let restored = decode_data(&saved).expect("restore profile");
@@ -429,6 +438,7 @@ mod preference_tests {
         assert!(restored.preferences.corner_top_right);
         assert!(!restored.preferences.corner_bottom_left);
         assert!(restored.preferences.corner_bottom_right);
+        assert!(!restored.preferences.restore_tabs);
     }
 }
 
@@ -436,6 +446,9 @@ pub fn normalize_address(input: &str, search_provider: &str) -> Result<String, S
     let input = input.trim();
     if input.is_empty() {
         return Err("Enter a web address or search terms".into());
+    }
+    if input == HOME_PAGE_URL || input == "lumen://home/" {
+        return Ok(HOME_PAGE_URL.to_string());
     }
     if input.starts_with("https://") || input.starts_with("http://") || input.starts_with("file://")
     {

@@ -479,6 +479,7 @@ function SettingsChrome({ state, bridge }: { state: BrowserState; bridge: Browse
     set('cornerTopRight', true);
     set('cornerBottomLeft', false);
     set('cornerBottomRight', false);
+    set('restoreTabs', true);
     set('transparency', false);
   };
   return (
@@ -539,6 +540,13 @@ function SettingsChrome({ state, bridge }: { state: BrowserState; bridge: Browse
                 </button>
               ))}
             </div>
+          </SettingsRow>
+        </section>
+
+        <section className="settings-section">
+          <h2>Startup</h2>
+          <SettingsRow label="Reopen tabs on restart" description="Restores your previous session tabs on launch. When off, opens the default home page.">
+            <Switch checked={state.restoreTabs ?? true} onChange={(value) => set('restoreTabs', value)} label="Reopen tabs on restart" />
           </SettingsRow>
         </section>
 

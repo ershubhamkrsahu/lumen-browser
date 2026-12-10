@@ -48,6 +48,7 @@ export interface BrowserState {
   density: 'compact' | 'comfortable';
   textSize?: 'default' | 'large';
   searchProvider?: string;
+  restoreTabs?: boolean;
   settingsOpen: boolean;
   recentlyClosedCount?: number;
   downloads: Download[];
