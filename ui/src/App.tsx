@@ -34,10 +34,11 @@ import {
   MenuItem,
   MenuLabel,
   Modal,
+  Picker,
   Popover,
   SegmentedControl,
   SettingsRow,
-  Slider,
+  Stepper,
   Switch,
   TextField,
   accentStyle,
@@ -438,9 +439,15 @@ function SidebarChrome({ state, bridge }: { state: BrowserState; bridge: Browser
 
 function SettingsChrome({ state, bridge }: { state: BrowserState; bridge: BrowserBridge }) {
   const currentProvider = state.searchProvider ?? DEFAULT_SEARCH_PROVIDER;
+  const isPresetProvider = searchEngines.some((engine) => engine.url === currentProvider);
+  const [customSearchEnabled, setCustomSearchEnabled] = useState(!isPresetProvider);
   const [customProvider, setCustomProvider] = useState(currentProvider);
+  const customInputRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
     setCustomProvider(currentProvider);
+    if (!searchEngines.some((engine) => engine.url === currentProvider)) {
+      setCustomSearchEnabled(true);
+    }
   }, [currentProvider]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -453,7 +460,27 @@ function SettingsChrome({ state, bridge }: { state: BrowserState; bridge: Browse
     return () => window.removeEventListener('keydown', onKey);
   }, [bridge]);
   const set = (key: string, value: string | number | boolean) => bridge.dispatch({ type: 'setPreference', key, value });
+  const isCustomSearch = customSearchEnabled || !isPresetProvider;
+  const roundedCorners = !!(
+    (state.cornerTopLeft ?? true)
+    && (state.cornerTopRight ?? true)
+    && (state.cornerBottomLeft ?? false)
+    && (state.cornerBottomRight ?? false)
+  );
+  const searchEngineOptions = [
+    ...searchEngines.map((engine) => ({
+      value: engine.url,
+      label: engine.name,
+      icon: <SearchEngineIcon provider={engine.url} />,
+    })),
+    {
+      value: 'custom',
+      label: 'Custom',
+      icon: <Icon as={Search} size="sm" />,
+    },
+  ];
   const applyCustomProvider = () => {
+    if (!isCustomSearch) return;
     const trimmed = customProvider.trim();
     if (trimmed.includes('{query}') && (trimmed.startsWith('https://') || trimmed.startsWith('http://localhost') || trimmed.startsWith('http://127.0.0.1'))) {
       set('searchProvider', trimmed);
@@ -466,6 +493,7 @@ function SettingsChrome({ state, bridge }: { state: BrowserState; bridge: Browse
     set('accent', '#6366F1');
     set('density', 'comfortable');
     set('textSize', 'default');
+    setCustomSearchEnabled(false);
     set('searchProvider', DEFAULT_SEARCH_PROVIDER);
     set('layout', 'vertical');
     set('sidebarSide', 'left');
@@ -475,10 +503,7 @@ function SettingsChrome({ state, bridge }: { state: BrowserState; bridge: Browse
     set('addressHover', false);
     set('minimalChrome', false);
     set('cornerRadius', 10);
-    set('cornerTopLeft', true);
-    set('cornerTopRight', true);
-    set('cornerBottomLeft', false);
-    set('cornerBottomRight', false);
+    set('roundedCorners', false);
     set('restoreTabs', true);
     set('transparency', false);
   };
@@ -492,140 +517,142 @@ function SettingsChrome({ state, bridge }: { state: BrowserState; bridge: Browse
           <div>
             <span className="eyebrow">Lumen</span>
             <h1>Settings</h1>
-            <p>Browser chrome preferences. Websites keep their own colors.</p>
+            <p>Lumen preferences. Websites keep their own colors.</p>
           </div>
         </div>
 
         <section className="settings-section">
           <h2>Appearance</h2>
-          <SettingsRow label="Theme" description="Applied to browser chrome immediately.">
-            <SegmentedControl label="Theme" value={state.theme} options={themeOptions} onChange={(value) => set('theme', value)} />
-          </SettingsRow>
-          <SettingsRow label="Accent" description="Used for focus, selection and active chrome.">
-            <ColorPicker value={state.accent} onChange={(value) => set('accent', value)} />
-          </SettingsRow>
-          <SettingsRow label="Density" description="Changes row and control height without hiding information.">
-            <SegmentedControl label="Density" value={state.density} options={densityOptions} onChange={(value) => set('density', value)} />
-          </SettingsRow>
-          <SettingsRow label="Text size" description="Increases browser chrome text while websites keep their own type.">
-            <SegmentedControl
-              label="Text size"
-              value={state.textSize ?? 'default'}
-              options={textSizeOptions}
-              onChange={(value) => set('textSize', value)}
-            />
-          </SettingsRow>
-          <SettingsRow label="Translucent browser chrome" description="Background blur remains compositor-managed.">
-            <Switch checked={!!state.transparency} onChange={(value) => set('transparency', value)} label="Translucent browser chrome" />
-          </SettingsRow>
-          <SettingsRow label="Corner radius" description="Controls how rounded the selected browser corners appear.">
-            <Slider label="Corner radius" min={0} max={24} step={1} value={state.cornerRadius ?? 10} onChange={(value) => set('cornerRadius', value)} format={(value) => `${value}px`} />
-          </SettingsRow>
-          <SettingsRow label="Rounded corners" description="Choose which outer window corners to round.">
-            <div className="corner-grid" role="group" aria-label="Rounded corners">
-              {[
-                { key: 'cornerTopLeft', label: 'Top left', checked: state.cornerTopLeft ?? true },
-                { key: 'cornerTopRight', label: 'Top right', checked: state.cornerTopRight ?? true },
-                { key: 'cornerBottomLeft', label: 'Bottom left', checked: state.cornerBottomLeft ?? false },
-                { key: 'cornerBottomRight', label: 'Bottom right', checked: state.cornerBottomRight ?? false },
-              ].map((corner) => (
-                <button
-                  key={corner.key}
-                  type="button"
-                  className={`corner-toggle${corner.checked ? ' active' : ''}`}
-                  aria-pressed={corner.checked}
-                  onClick={() => set(corner.key, !corner.checked)}
-                >
-                  {corner.label}
-                </button>
-              ))}
-            </div>
-          </SettingsRow>
+          <div className="settings-card">
+            <SettingsRow label="Theme" description="Applied to Lumen immediately.">
+              <SegmentedControl label="Theme" value={state.theme} options={themeOptions} onChange={(value) => set('theme', value)} />
+            </SettingsRow>
+            <SettingsRow label="Accent" description="Used for focus, selection and active controls.">
+              <ColorPicker value={state.accent} onChange={(value) => set('accent', value)} />
+            </SettingsRow>
+            <SettingsRow label="Density" description="Changes row and control height without hiding information.">
+              <SegmentedControl label="Density" value={state.density} options={densityOptions} onChange={(value) => set('density', value)} />
+            </SettingsRow>
+            <SettingsRow label="Text size" description="Increases Lumen interface text while websites keep their own type.">
+              <SegmentedControl
+                label="Text size"
+                value={state.textSize ?? 'default'}
+                options={textSizeOptions}
+                onChange={(value) => set('textSize', value)}
+              />
+            </SettingsRow>
+            <SettingsRow label="Translucent Lumen" description="Background blur remains compositor-managed.">
+              <Switch checked={!!state.transparency} onChange={(value) => set('transparency', value)} label="Translucent Lumen" />
+            </SettingsRow>
+            <SettingsRow label="Rounded corners" description="Rounds all four outer window corners.">
+              <Switch checked={roundedCorners} onChange={(value) => set('roundedCorners', value)} label="Rounded corners" />
+            </SettingsRow>
+          </div>
         </section>
 
         <section className="settings-section">
           <h2>Startup</h2>
-          <SettingsRow label="Reopen tabs on restart" description="Restores your previous session tabs on launch. When off, opens the default home page.">
-            <Switch checked={state.restoreTabs ?? true} onChange={(value) => set('restoreTabs', value)} label="Reopen tabs on restart" />
-          </SettingsRow>
+          <div className="settings-card">
+            <SettingsRow label="Reopen tabs on restart" description="Restores your previous session tabs on launch. When off, opens the default home page.">
+              <Switch checked={state.restoreTabs ?? true} onChange={(value) => set('restoreTabs', value)} label="Reopen tabs on restart" />
+            </SettingsRow>
+          </div>
         </section>
 
         <section className="settings-section">
           <h2>Search</h2>
-          <SettingsRow label="Search engine" description="Used when searching directly from the address bar.">
-            <div className="engine-grid" role="group" aria-label="Search engine">
-              {searchEngines.map((engine) => {
-                const selected = currentProvider === engine.url;
-                return (
-                  <button
-                    key={engine.id}
-                    type="button"
-                    className={`engine-option${selected ? ' active' : ''}`}
-                    aria-pressed={selected}
-                    onClick={() => set('searchProvider', engine.url)}
-                  >
-                    <SearchEngineIcon provider={engine.url} />
-                    <span>{engine.name}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </SettingsRow>
-          <SettingsRow label="Custom search URL" description="Optional template containing {query}.">
-            <form
-              className="engine-custom-form"
-              onSubmit={(event) => {
-                event.preventDefault();
-                applyCustomProvider();
-              }}
-            >
-              <TextField
-                value={customProvider}
-                onChange={(event) => setCustomProvider(event.target.value)}
-                onBlur={applyCustomProvider}
-                aria-label="Custom search URL"
-                placeholder="https://example.com/search?q={query}"
-                leading={<SearchEngineIcon provider={customProvider} />}
-                containerClassName="engine-custom-field"
+          <div className="settings-card">
+            <SettingsRow label="Search engine" description="Used when searching directly from the address bar.">
+              <Picker
+                label="Search engine"
+                value={isCustomSearch ? 'custom' : currentProvider}
+                options={searchEngineOptions}
+                onChange={(value) => {
+                  if (value === 'custom') {
+                    setCustomSearchEnabled(true);
+                    requestAnimationFrame(() => customInputRef.current?.focus());
+                  } else {
+                    setCustomSearchEnabled(false);
+                    set('searchProvider', value);
+                  }
+                }}
               />
-            </form>
-          </SettingsRow>
+            </SettingsRow>
+            <SettingsRow
+              label="Custom search URL"
+              description={isCustomSearch ? 'Optional template containing {query}.' : 'Select Custom above to enter a search URL template.'}
+            >
+              <form
+                className="engine-custom-form"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  applyCustomProvider();
+                }}
+              >
+                <TextField
+                  inputRef={customInputRef}
+                  disabled={!isCustomSearch}
+                  value={customProvider}
+                  onChange={(event) => setCustomProvider(event.target.value)}
+                  onBlur={applyCustomProvider}
+                  aria-label="Custom search URL"
+                  placeholder="https://example.com/search?q={query}"
+                  leading={<SearchEngineIcon provider={isCustomSearch ? customProvider : currentProvider} />}
+                  containerClassName="engine-custom-field"
+                />
+              </form>
+            </SettingsRow>
+          </div>
         </section>
 
         <section className="settings-section">
           <h2>Tabs</h2>
-          <SettingsRow label="Tab layout" description="Sidebar shows full titles; compact collapses the sidebar to icons.">
-            <SegmentedControl label="Tab layout" value={state.layout} options={layoutOptions} onChange={(value) => set('layout', value)} />
-          </SettingsRow>
-          <SettingsRow label="Sidebar position">
-            <SegmentedControl label="Sidebar position" value={state.sidebarSide} options={sideOptions} onChange={(value) => set('sidebarSide', value)} />
-          </SettingsRow>
+          <div className="settings-card">
+            <SettingsRow label="Tab layout" description="Sidebar shows full titles; compact collapses the sidebar to icons.">
+              <SegmentedControl label="Tab layout" value={state.layout} options={layoutOptions} onChange={(value) => set('layout', value)} />
+            </SettingsRow>
+            <SettingsRow label="Sidebar position">
+              <SegmentedControl label="Sidebar position" value={state.sidebarSide} options={sideOptions} onChange={(value) => set('sidebarSide', value)} />
+            </SettingsRow>
+          </div>
         </section>
 
         <section className="settings-section">
           <h2>Sidebar</h2>
-          <SettingsRow label="Minimal Lumen" description="Hides the sidebar and address bar. Hover the window edge to reveal them.">
-            <Switch checked={!!state.minimalChrome} onChange={(value) => set('minimalChrome', value)} label="Minimal Lumen" />
-          </SettingsRow>
-          <SettingsRow label="Sidebar width" description="Width of the expanded sidebar.">
-            <Slider label="Sidebar width" min={180} max={360} step={10} value={state.sidebarWidth ?? 240} onChange={(value) => set('sidebarWidth', value)} format={(value) => `${value}px`} />
-          </SettingsRow>
-          <SettingsRow label="Expand collapsed sidebar on hover" description="Reveals the sidebar temporarily while the rail is collapsed.">
-            <Switch checked={!!state.sidebarHover} onChange={(value) => set('sidebarHover', value)} label="Expand collapsed sidebar on hover" />
-          </SettingsRow>
+          <div className="settings-card">
+            <SettingsRow label="Minimal Lumen" description="Hides the sidebar and address bar. Hover the window edge to reveal them.">
+              <Switch checked={!!state.minimalChrome} onChange={(value) => set('minimalChrome', value)} label="Minimal Lumen" />
+            </SettingsRow>
+            <SettingsRow label="Sidebar width" description="Width of the expanded sidebar.">
+              <Stepper
+                label="Sidebar width"
+                min={180}
+                max={360}
+                step={20}
+                value={state.sidebarWidth ?? 240}
+                onChange={(value) => set('sidebarWidth', value)}
+                format={(value) => `${value}px`}
+              />
+            </SettingsRow>
+            <SettingsRow label="Expand collapsed sidebar on hover" description="Reveals the sidebar temporarily while the rail is collapsed.">
+              <Switch checked={!!state.sidebarHover} onChange={(value) => set('sidebarHover', value)} label="Expand collapsed sidebar on hover" />
+            </SettingsRow>
+          </div>
         </section>
 
         <section className="settings-section">
           <h2>Privacy</h2>
-          <SettingsRow label="Tracking protection">
-            <span className="settings-value"><Icon as={ShieldCheck} size="sm" /> Active</span>
-          </SettingsRow>
-          <SettingsRow label="Memory saver">
-            <span className="settings-value">Opt-in</span>
-          </SettingsRow>
+          <div className="settings-card">
+            <SettingsRow label="Tracking protection">
+              <span className="settings-value"><Icon as={ShieldCheck} size="sm" /> Active</span>
+            </SettingsRow>
+            <SettingsRow label="Memory saver">
+              <span className="settings-value">Opt-in</span>
+            </SettingsRow>
+          </div>
         </section>
 
-        <p className="settings-note">Translucency applies to browser chrome. Background blur is controlled by the compositor and may not be available.</p>
+        <p className="settings-note">Translucency applies to Lumen. Background blur is controlled by the compositor and may not be available.</p>
         <Button variant="secondary" className="settings-reset" onClick={reset}>Restore appearance defaults</Button>
       </div>
     </div>
@@ -935,7 +962,7 @@ function SettingsModal({ state, bridge, onClose }: { state: BrowserState; bridge
           <Icon as={X} />
         </IconButton>
       </div>
-      <SettingsRow label="Theme" description="Applied to browser chrome immediately.">
+      <SettingsRow label="Theme" description="Applied to Lumen immediately.">
         <SegmentedControl
           label="Theme"
           value={state.theme}

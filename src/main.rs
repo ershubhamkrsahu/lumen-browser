@@ -1606,7 +1606,7 @@ fn show_settings(browser: &Rc<RefCell<Browser>>) {
     provider.set_text(&browser.borrow().search_provider);
     let save = gtk::Button::with_label("Save");
     let restore = gtk::Button::with_label("Restore defaults");
-    let theme_label = gtk::Label::new(Some("Browser chrome theme:"));
+    let theme_label = gtk::Label::new(Some("Lumen theme:"));
     let theme_buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     let system_theme = gtk::Button::with_label("System");
     let light_theme = gtk::Button::with_label("Light");
@@ -3436,6 +3436,18 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
                     "cornerBottomRight" => value
                         .as_bool()
                         .map(|v| app.preferences.corner_bottom_right = v)
+                        .is_some(),
+                    "roundedCorners" => value
+                        .as_bool()
+                        .map(|v| {
+                            app.preferences.corner_top_left = v;
+                            app.preferences.corner_top_right = v;
+                            app.preferences.corner_bottom_left = v;
+                            app.preferences.corner_bottom_right = v;
+                            if v && app.preferences.corner_radius == 0 {
+                                app.preferences.corner_radius = 10;
+                            }
+                        })
                         .is_some(),
                     "transparency" => value
                         .as_bool()

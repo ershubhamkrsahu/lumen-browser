@@ -69,6 +69,13 @@ export class MockBridge implements BrowserBridge {
         else if (key === 'cornerTopRight') this.state.cornerTopRight = Boolean(command.value);
         else if (key === 'cornerBottomLeft') this.state.cornerBottomLeft = Boolean(command.value);
         else if (key === 'cornerBottomRight') this.state.cornerBottomRight = Boolean(command.value);
+        else if (command.key === 'roundedCorners') {
+          const enabled = Boolean(command.value);
+          this.state.cornerTopLeft = enabled;
+          this.state.cornerTopRight = enabled;
+          this.state.cornerBottomLeft = enabled;
+          this.state.cornerBottomRight = enabled;
+        }
         else if (key === 'searchProvider') this.state.searchProvider = String(command.value);
         else if (key === 'restoreTabs') this.state.restoreTabs = Boolean(command.value);
         else if (key === 'transparency') this.state.transparency = Boolean(command.value);
