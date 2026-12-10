@@ -9,7 +9,7 @@ import {
   Ellipsis,
   Globe,
   LayoutPanelLeft,
-  LockKeyhole,
+  Lock,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
@@ -212,7 +212,7 @@ export function BrowserShell({ bridge }: { bridge: BrowserBridge }) {
               onBlur={() => setFocused(false)}
               aria-label="Address and search"
               placeholder="Search or enter address"
-              leading={<Icon as={LockKeyhole} size="xs" />}
+              leading={<Icon as={Lock} size="sm" />}
               trailing={<><kbd>Ctrl L</kbd><Icon as={ShieldCheck} size="sm" /></>}
               containerClassName="omnibox"
             />
@@ -246,7 +246,7 @@ export function BrowserShell({ bridge }: { bridge: BrowserBridge }) {
         <div className="viewport-frame">
           <div className="page-ghost">
             <div className="page-topline">
-              <span><Icon as={LockKeyhole} size="xs" />{active.host}</span>
+              <span><Icon as={Lock} size="sm" />{active.host}</span>
               <span>{state.engine.sandbox ? 'Sandboxed renderer' : 'Engine protection unavailable'}</span>
             </div>
             <h1>{active.title}</h1>
@@ -558,7 +558,7 @@ function ToolbarChrome({ state, bridge }: { state: BrowserState; bridge: Browser
             }
           }}
           aria-label="Address and search"
-          leading={<Icon as={LockKeyhole} size="xs" />}
+          leading={<Icon as={Lock} size="sm" />}
           containerClassName="omnibox"
         />
       </form>

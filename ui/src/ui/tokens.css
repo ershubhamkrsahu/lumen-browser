@@ -37,7 +37,8 @@
   --control-xl: 40px;
   --tab-height: 32px;
   --row-height: 40px;
-  --toolbar-height: 48px;
+  --toolbar-height: 44px;
+  --omnibox-height: 30px;
 
   --radius-xs: 4px;
   --radius-sm: 6px;
@@ -183,7 +184,8 @@
   --row-height: 34px;
   --control-md: 28px;
   --control-lg: 30px;
-  --toolbar-height: 44px;
+  --toolbar-height: 38px;
+  --omnibox-height: 28px;
 }
 
 .text-size-large {
@@ -198,6 +200,8 @@
   --control-lg: 36px;
   --tab-height: 36px;
   --row-height: 44px;
+  --toolbar-height: 46px;
+  --omnibox-height: 32px;
 }
 
 * {

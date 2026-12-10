@@ -120,31 +120,62 @@ fn icon_button(icon: &str, label: &str) -> gtk::Button {
     button
 }
 
-fn apply_native_controls_theme(controls: &gtk::Box, preferences: &Preferences) {
-    let context = controls.style_context();
-    for theme in ["system", "system-light", "system-dark", "light", "dark"] {
-        context.remove_class(&format!("lumen-{theme}"));
-    }
-    if preferences.theme == "system" {
-        let system_dark = gtk::Settings::default()
+fn system_prefers_dark() -> bool {
+    static SYSTEM_DARK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SYSTEM_DARK.get_or_init(|| {
+        gtk::Settings::default()
             .map(|settings| {
                 let name = settings.gtk_theme_name().unwrap_or_default();
                 settings.is_gtk_application_prefer_dark_theme()
                     || name.to_ascii_lowercase().contains("dark")
             })
-            .unwrap_or(false);
-        context.add_class(if system_dark {
-            "lumen-system-dark"
-        } else {
-            "lumen-system-light"
-        });
-    } else {
-        context.add_class(&format!("lumen-{}", preferences.theme));
+            .unwrap_or(false)
+    })
+}
+
+fn apply_native_widget_theme<W: IsA<gtk::Widget>>(widget: &W, preferences: &Preferences) {
+    let context = widget.style_context();
+    for theme in ["system", "system-light", "system-dark", "light", "dark"] {
+        context.remove_class(&format!("lumen-{theme}"));
     }
+    let dark = if preferences.theme == "system" {
+        system_prefers_dark()
+    } else {
+        preferences.theme == "dark"
+    };
+    // Keep native widgets (menu popover, find bar) on the same light/dark side
+    // as the React chrome instead of inheriting the desktop GTK theme.
+    if let Some(settings) = gtk::Settings::default() {
+        settings.set_gtk_application_prefer_dark_theme(dark);
+    }
+    let theme_class = if preferences.theme == "system" {
+        if dark {
+            "lumen-system-dark".to_string()
+        } else {
+            "lumen-system-light".to_string()
+        }
+    } else {
+        format!("lumen-{}", preferences.theme)
+    };
+    context.add_class(&theme_class);
     if preferences.transparency {
         context.add_class("lumen-translucent");
     } else {
         context.remove_class("lumen-translucent");
+    }
+}
+
+fn apply_native_controls_theme(controls: &gtk::Box, preferences: &Preferences) {
+    apply_native_widget_theme(controls, preferences);
+}
+
+fn toolbar_height(preferences: &Preferences) -> i32 {
+    if preferences.text_size == "large" {
+        46
+    } else if preferences.density == "compact" {
+        38
+    } else {
+        44
     }
 }
 
@@ -169,20 +200,25 @@ fn install_chrome_css() {
     let provider = gtk::CssProvider::new();
     let css = r#"
         window.lumen-native-window { background-color: transparent; }
-        .lumen-window-controls button { background: transparent; border: none; box-shadow: none; padding: 5px; }
-        .lumen-window-controls button:hover { background: alpha(@theme_fg_color, 0.10); }
-        .lumen-window-controls.lumen-system-dark { background-color: #0C0D0F; color: #8B929E; }
-        .lumen-window-controls.lumen-system-light { background-color: #F4F5F7; color: #5C6470; }
-        .lumen-window-controls.lumen-light { background-color: #F4F5F7; color: #5C6470; }
-        .lumen-window-controls.lumen-dark { background-color: #0C0D0F; color: #8B929E; }
+        .lumen-window-controls { padding: 0 6px; border-top-left-radius: 10px; }
+        .lumen-window-controls button { min-width: 26px; min-height: 26px; padding: 0; background: transparent; border: none; border-radius: 6px; box-shadow: none; }
+        .lumen-window-controls.lumen-system-dark button:hover, .lumen-window-controls.lumen-dark button:hover { background-color: rgba(255, 255, 255, 0.10); }
+        .lumen-window-controls.lumen-system-dark button:active, .lumen-window-controls.lumen-dark button:active { background-color: rgba(255, 255, 255, 0.16); }
+        .lumen-window-controls.lumen-system-light button:hover, .lumen-window-controls.lumen-light button:hover { background-color: rgba(0, 0, 0, 0.07); }
+        .lumen-window-controls.lumen-system-light button:active, .lumen-window-controls.lumen-light button:active { background-color: rgba(0, 0, 0, 0.12); }
+        .lumen-window-controls.lumen-system-dark { background-color: #0C0D0F; color: #8B929E; border-bottom: 1px solid rgba(255, 255, 255, 0.08); }
+        .lumen-window-controls.lumen-system-light { background-color: #F4F5F7; color: #5C6470; border-bottom: 1px solid rgba(0, 0, 0, 0.09); }
+        .lumen-window-controls.lumen-light { background-color: #F4F5F7; color: #5C6470; border-bottom: 1px solid rgba(0, 0, 0, 0.09); }
+        .lumen-window-controls.lumen-dark { background-color: #0C0D0F; color: #8B929E; border-bottom: 1px solid rgba(255, 255, 255, 0.08); }
         .lumen-window-controls.lumen-system-light button { color: #5C6470; }
         .lumen-window-controls.lumen-system-dark button { color: #8B929E; }
         .lumen-window-controls.lumen-light button { color: #5C6470; }
         .lumen-window-controls.lumen-dark button { color: #8B929E; }
         .lumen-translucent { background-color: alpha(@theme_bg_color, 0.86); background-image: none; }
-        popover.lumen-main-menu { padding: 4px; border-radius: 9px; }
-        popover.lumen-main-menu button { min-height: 30px; padding: 5px 10px; border-radius: 6px; box-shadow: none; }
+        popover.lumen-main-menu { padding: 5px; border-radius: 10px; }
+        popover.lumen-main-menu button { min-height: 28px; padding: 4px 10px; margin: 0; background: transparent; background-image: none; border: none; border-radius: 6px; box-shadow: none; }
         popover.lumen-main-menu button:hover { background-color: alpha(@theme_fg_color, 0.08); }
+        popover.lumen-main-menu button:active { background-color: alpha(@theme_fg_color, 0.14); }
         #lumen-find-bar { padding: 6px; border-radius: 8px; border: 1px solid alpha(@theme_fg_color, 0.16); background-color: @theme_bg_color; box-shadow: 0 4px 16px alpha(#000000, 0.22); }
         #lumen-find-bar entry { min-width: 220px; }
         #lumen-find-bar label { padding: 0 4px; color: @theme_fg_color; }
@@ -2304,27 +2340,28 @@ fn install_react_chrome(
         {
             8
         } else {
-            48
+            toolbar_height(&browser.borrow().preferences)
         },
     );
     toolbar_host.set_hexpand(true);
     browser.borrow_mut().tab_search_anchor = Some(toolbar_host.clone().upcast());
-    let window_controls = gtk::Box::new(gtk::Orientation::Horizontal, 3);
+    let window_controls = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     window_controls.set_widget_name("lumen-window-controls");
     window_controls
         .style_context()
         .add_class("lumen-window-controls");
-    window_controls.set_size_request(78, -1);
+    window_controls.set_size_request(116, -1);
     let window = root
         .toplevel()
         .and_then(|w| w.downcast::<gtk::Window>().ok());
     for (icon, tip, action) in [
         ("window-close-symbolic", "Close window", 0),
         ("window-minimize-symbolic", "Minimize", 1),
-        ("view-fullscreen-symbolic", "Maximize or restore", 2),
+        ("window-maximize-symbolic", "Maximize or restore", 2),
     ] {
         let button = icon_button(icon, tip);
         button.set_relief(gtk::ReliefStyle::None);
+        button.set_valign(gtk::Align::Center);
         let win = window.clone();
         button.connect_clicked(move |_| {
             if let Some(win) = &win {
@@ -2345,10 +2382,9 @@ fn install_react_chrome(
     }
     browser.borrow_mut().native_controls = Some(window_controls.clone());
     apply_native_controls_theme(&window_controls, &browser.borrow().preferences);
-    toolbar_host.pack_start(&window_controls, false, false, 0);
     let drag_handle = gtk::EventBox::new();
     drag_handle.set_tooltip_text(Some("Drag here to move the window"));
-    drag_handle.set_size_request(18, -1);
+    drag_handle.set_size_request(14, -1);
     drag_handle.set_visible_window(false);
     drag_handle.add_events(gtk::gdk::EventMask::BUTTON_PRESS_MASK);
     if let Some(window) = window {
@@ -2365,6 +2401,8 @@ fn install_react_chrome(
             gtk::glib::Propagation::Proceed
         });
     }
+    window_controls.pack_start(&drag_handle, false, false, 0);
+    toolbar_host.pack_start(&window_controls, false, false, 0);
     let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     let sidebar_host = gtk::Box::new(gtk::Orientation::Vertical, 0);
     sidebar_host.set_widget_name("lumen-sidebar-host");
@@ -2392,7 +2430,6 @@ fn install_react_chrome(
     let shell_views = Rc::new(RefCell::new(Vec::<WebView>::new()));
     let toolbar = build_shell_view(browser, &toolbar_host, "toolbar", Rc::clone(&shell_views));
     let toolbar_webview = toolbar.webview().clone();
-    toolbar_host.pack_start(&drag_handle, false, false, 0);
     trace_shell_pointer(&toolbar);
     let sidebar = build_shell_view(browser, &sidebar_host, "sidebar", Rc::clone(&shell_views));
     trace_shell_pointer(&sidebar);
@@ -2477,7 +2514,11 @@ fn install_react_chrome(
             || app.settings_open
             || app.chrome_focused
             || app.chrome_popup_open;
-        let target = if visible { 48 } else { 8 };
+        let target = if visible {
+            toolbar_height(&app.preferences)
+        } else {
+            8
+        };
         if host.height_request() != target {
             let current = host.height_request();
             let animated = gtk::Settings::default().is_some_and(|s| s.is_gtk_enable_animations());
@@ -2681,9 +2722,7 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
                     let popup = gtk::Popover::new(Some(&widget));
                     popup.set_modal(true);
                     popup.style_context().add_class("lumen-main-menu");
-                    if browser.borrow().preferences.transparency {
-                        popup.style_context().add_class("lumen-translucent");
-                    }
+                    apply_native_widget_theme(&popup, &browser.borrow().preferences);
                     let app = Rc::downgrade(browser);
                     popup.connect_closed(move |_| {
                         if std::env::var_os("LUMEN_TRACE_POINTER").is_some() {
@@ -2866,6 +2905,9 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
                 let app = browser.borrow();
                 if let Some(controls) = app.native_controls.as_ref() {
                     apply_native_controls_theme(controls, &app.preferences);
+                }
+                if let Some(menu) = app.main_menu.as_ref() {
+                    apply_native_widget_theme(menu, &app.preferences);
                 }
                 if let Some(views) = &app.shell_views {
                     if let Some(sidebar) = views.borrow().get(1) {

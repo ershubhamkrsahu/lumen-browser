@@ -8,6 +8,7 @@ import json, os, pathlib, subprocess, tempfile, time, signal
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 OUT = ROOT / 'artifacts/layout-regression'
 OUT.mkdir(parents=True, exist_ok=True)
+TOOLBAR = 44  # comfortable density
 p = pathlib.Path(tempfile.mkdtemp(prefix='lumen-layout-accept-'))
 state = p / '.local/state/lumen-browser/lumen-browser-state.json'
 state.parent.mkdir(parents=True)
@@ -41,16 +42,16 @@ def check(label):
     park()
     time.sleep(.8)
     a=bounds(); h=named(a,'lumen-toolbar-host'); controls=named(a,'lumen-window-controls'); rail=named(a,'lumen-sidebar-host'); settings=named(a,'lumen-settings-host')
-    assert h['height']==48, (label,h)
-    assert controls['y']>=h['y'] and controls['y']+controls['height']<=h['y']+48, (label,controls)
-    assert rail['y']==settings['y']==h['y']+48, (label,rail,settings)
+    assert h['height']==TOOLBAR, (label,h)
+    assert controls['y']>=h['y'] and controls['y']+controls['height']<=h['y']+TOOLBAR, (label,controls)
+    assert rail['y']==settings['y']==h['y']+TOOLBAR, (label,rail,settings)
     assert rail['height']==settings['height']==a[0]['height']-settings['y'], (label,a[0],settings)
     dom=[]
     for i,host in enumerate([h,rail,settings]):
         d=json.loads((p/f'bounds.dom{i}').read_text()); r=d['root']; web=next(v for v in a if v['type']=='WebKitWebView' and descendant(a,v,host['id']))
-        assert web['visible'] and web['width'] > 100 and web['height'] >= 48 if i == 0 else True
+        assert web['visible'] and web['width'] > 100 and web['height'] >= TOOLBAR if i == 0 else True
         r['x']+=web['x'];r['y']+=web['y'];dom.append(d)
-    assert dom[0]['root']['height']==48
+    assert dom[0]['root']['height']==TOOLBAR
     assert dom[2]['root']['y']==settings['y'] and dom[2]['root']['height']==settings['height']
     assert dom[0]['address']==url, 'Settings is an overlay; retain active tab URL'
     snapshot={'label':label,'native':a,'dom':dom,'client':next(c for c in clients() if c['pid']==pid)}
@@ -89,7 +90,7 @@ try:
     animation=[]
     for _ in range(20):
         a=bounds();h=named(a,'lumen-toolbar-host');body=named(a,'lumen-settings-host')
-        assert h['height']==48 and body['y']==48
+        assert h['height']==TOOLBAR and body['y']==TOOLBAR
         animation.append({'windowHeight':a[0]['height'],'railWidth':named(a,'lumen-sidebar-host')['width'],'headerHeight':h['height'],'contentY':body['y']})
         time.sleep(.02)
     (OUT/'animation.json').write_text(json.dumps(animation,indent=2))
@@ -146,7 +147,7 @@ try:
             subprocess.run([pointer,str(c['at'][0]+x),str(c['at'][1]+y),width,height],check=True)
             time.sleep(1)
         hover(300,4)
-        assert named(bounds(),'lumen-toolbar-host')['height']==48
+        assert named(bounds(),'lumen-toolbar-host')['height']==TOOLBAR
         subprocess.run(['wtype','-k','Escape'],check=True);time.sleep(.5)
         hover(4,200)
         assert named(bounds(),'lumen-sidebar-host')['width']==180

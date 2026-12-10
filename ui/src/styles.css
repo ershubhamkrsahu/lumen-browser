@@ -838,21 +838,22 @@
   margin-left: auto;
 }
 
-/* The GTK host reveals only a 48px toolbar surface; React paints inside it. */
+/* The GTK host reveals the toolbar surface; React paints inside it. */
 .native-toolbar {
   display: flex;
   align-items: center;
   gap: var(--space-1);
   width: 100%;
-  height: 48px;
-  min-height: 48px;
-  max-height: 48px;
+  height: var(--toolbar-height);
+  min-height: var(--toolbar-height);
+  max-height: var(--toolbar-height);
   padding: 0 var(--space-2);
   overflow: visible;
   color: var(--text-primary);
   background: var(--bg-shell);
   border: 0;
-  border-top-right-radius: var(--radius-md);
+  border-bottom: 1px solid var(--border-hairline);
+  border-top-right-radius: var(--radius-lg);
   font-size: var(--text-md);
   opacity: 1;
   pointer-events: auto;
@@ -868,7 +869,26 @@
 
 .native-toolbar .ui-field.omnibox {
   flex: 1;
-  height: var(--control-md);
+  height: var(--omnibox-height);
+  padding: 0 var(--space-2);
+  background: var(--bg-control);
+  border-color: transparent;
+  border-radius: var(--radius-md);
+  box-shadow: none;
+}
+
+.native-toolbar .ui-field.omnibox:hover {
+  background: var(--bg-control-hover);
+}
+
+.native-toolbar .ui-field.omnibox:focus-within {
+  background: var(--bg-control-hover);
+  border-color: var(--border-hairline);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.native-toolbar.address-auto-hide:not(.revealed):not(:focus-within) {
+  border-bottom-color: transparent;
 }
 
 .native-toolbar.address-auto-hide {
