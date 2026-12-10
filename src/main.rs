@@ -2579,17 +2579,23 @@ fn install_react_chrome(
         let side_h = side_gtk_hovered.clone();
         let top_hold = top_hold_until.clone();
         let side_hold = side_hold_until.clone();
+        let app_weak = Rc::downgrade(browser);
         gtk_win.connect_leave_notify_event(move |_, event| {
-            let now = std::time::Instant::now();
-            let holding = top_hold.get().is_some_and(|u| now < u)
-                || side_hold.get().is_some_and(|u| now < u);
-            if event.detail() == gtk::gdk::NotifyType::Nonlinear
-                && event.mode() == gtk::gdk::CrossingMode::Normal
-                && !top_h.get()
-                && !side_h.get()
-                && !holding
+            if matches!(
+                event.detail(),
+                gtk::gdk::NotifyType::Nonlinear | gtk::gdk::NotifyType::NonlinearVirtual
+            ) && event.mode() == gtk::gdk::CrossingMode::Normal
             {
                 inside.set(false);
+                top_h.set(false);
+                side_h.set(false);
+                top_hold.set(None);
+                side_hold.set(None);
+                if let Some(app) = app_weak.upgrade() {
+                    let mut app = app.borrow_mut();
+                    app.toolbar_hovered = false;
+                    app.sidebar_hovered = false;
+                }
             }
             gtk::glib::Propagation::Proceed
         });
@@ -2674,6 +2680,18 @@ fn install_react_chrome(
         toolbar_webview.connect_enter_notify_event(move |_, _| {
             hover.set(true);
             inside.set(true);
+            gtk::glib::Propagation::Proceed
+        });
+    }
+    {
+        let app_weak = Rc::downgrade(browser);
+        toolbar_webview.connect_focus_out_event(move |_, _| {
+            if let Some(app) = app_weak.upgrade() {
+                let mut app = app.borrow_mut();
+                if !app.chrome_popup_open {
+                    app.chrome_focused = false;
+                }
+            }
             gtk::glib::Propagation::Proceed
         });
     }
@@ -2845,20 +2863,23 @@ fn install_react_chrome(
                 })
                 .unwrap_or((false, false, false, false));
 
+            let ptr_in_win = win_pointer_inside.get();
             let toolbar_visible = !auto_toolbar
-                || top_gtk_hovered.get()
-                || app.toolbar_hovered
+                || (ptr_in_win
+                    && (top_gtk_hovered.get()
+                        || app.toolbar_hovered
+                        || ptr_in_top_edge
+                        || (toolbar_host.is_visible() && ptr_in_toolbar)))
                 || top_holding
-                || ptr_in_top_edge
-                || (toolbar_host.is_visible() && ptr_in_toolbar)
                 || app.chrome_focused
                 || app.chrome_popup_open;
 
-            let sidebar_hover_active = side_gtk_hovered.get()
-                || app.sidebar_hovered
-                || side_holding
-                || ptr_in_side_edge
-                || (sidebar_host.is_visible() && ptr_in_sidebar);
+            let sidebar_hover_active = (ptr_in_win
+                && (side_gtk_hovered.get()
+                    || app.sidebar_hovered
+                    || ptr_in_side_edge
+                    || (sidebar_host.is_visible() && ptr_in_sidebar)))
+                || side_holding;
             let sidebar_visible = !minimal || sidebar_hover_active;
             let sidebar_expanded = if minimal {
                 sidebar_hover_active
@@ -3159,8 +3180,14 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
         bridge::BrowserCommand::SetChromeHover { area, hovered } => {
             let mut app = browser.borrow_mut();
             match area.as_str() {
-                "sidebar" => app.sidebar_hovered = hovered,
-                "toolbar" => app.toolbar_hovered = hovered,
+                "sidebar" => {
+                    app.sidebar_hovered =
+                        hovered && app.sidebar_host.as_ref().is_some_and(|h| h.is_visible());
+                }
+                "toolbar" => {
+                    app.toolbar_hovered =
+                        hovered && app.toolbar_host.as_ref().is_some_and(|h| h.is_visible());
+                }
                 _ => {}
             }
         }
