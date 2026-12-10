@@ -47,6 +47,7 @@ export interface BrowserState {
   sidebarSide: 'left' | 'right';
   density: 'compact' | 'comfortable';
   textSize?: 'default' | 'large';
+  searchProvider?: string;
   settingsOpen: boolean;
   recentlyClosedCount?: number;
   downloads: Download[];

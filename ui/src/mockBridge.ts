@@ -12,7 +12,7 @@ const seed: BrowserState = {
   ],
   workspaces: [{ id: 'research', name: 'Research', color: '#6366F1' }, { id: 'work', name: 'Work', color: '#22C55E' }],
   activeWorkspaceId: 'research', canBack: true, canForward: false, isLoading: false, isPrivate: false,
-  sidebarCollapsed: false, sidebarRevealed: false, sidebarCollapsedWidth: 36, layout: 'vertical', theme: 'dark', accent: '#6366F1', sidebarSide: 'left', density: 'comfortable', textSize: 'default', settingsOpen: false, minimalChrome: false,
+  sidebarCollapsed: false, sidebarRevealed: false, sidebarCollapsedWidth: 36, layout: 'vertical', theme: 'dark', accent: '#6366F1', sidebarSide: 'left', density: 'comfortable', textSize: 'default', searchProvider: 'https://duckduckgo.com/?q={query}', settingsOpen: false, minimalChrome: false,
   cornerRadius: 10, cornerTopLeft: true, cornerTopRight: true, cornerBottomLeft: false, cornerBottomRight: false,
   downloads: [{ id: '1', name: 'rust-book.pdf', progress: 0.72, bytes: '2.1 / 2.9 MB' }],
   engine: { trackerCount: 12, sandbox: true, memoryMiB: 261 },
@@ -46,7 +46,7 @@ export class MockBridge implements BrowserBridge {
         const id = `tab-${Date.now()}`; this.state.tabs = this.state.tabs.map((tab) => ({ ...tab, active: false }));
         this.state.tabs.push({ id, title: 'New tab', host: 'duckduckgo.com', url: command.url ?? 'https://duckduckgo.com', workspaceId: this.state.activeWorkspaceId, active: true }); break;
       }
-      case 'navigate': if (active) { const url = normalizeMockAddress(command.url); if (url) { active.url = url; active.host = new URL(url).host || url; active.title = active.host; } } break;
+      case 'navigate': if (active) { const url = normalizeMockAddress(command.url, this.state.searchProvider); if (url) { active.url = url; active.host = new URL(url).host || url; active.title = active.host; } } break;
       case 'reload': if (active) active.loading = true; window.setTimeout(() => { if (active) active.loading = false; this.emit(); }, 400); break;
       case 'back': this.state.canBack = false; break;
       case 'forward': this.state.canForward = true; break;
@@ -69,6 +69,7 @@ export class MockBridge implements BrowserBridge {
         else if (key === 'cornerTopRight') this.state.cornerTopRight = Boolean(command.value);
         else if (key === 'cornerBottomLeft') this.state.cornerBottomLeft = Boolean(command.value);
         else if (key === 'cornerBottomRight') this.state.cornerBottomRight = Boolean(command.value);
+        else if (key === 'searchProvider') this.state.searchProvider = String(command.value);
         else if (key === 'transparency') this.state.transparency = Boolean(command.value);
         break;
       }

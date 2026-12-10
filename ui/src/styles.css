@@ -972,6 +972,57 @@
   border-color: var(--accent-ring);
 }
 
+.engine-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(106px, 1fr));
+  gap: 6px;
+}
+
+.engine-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: var(--control-md);
+  padding: 0 var(--space-2);
+  color: var(--text-secondary);
+  background: var(--bg-control);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+  transition:
+    background-color var(--motion-fast) var(--ease-standard),
+    border-color var(--motion-fast) var(--ease-standard),
+    color var(--motion-fast) var(--ease-standard);
+}
+
+.engine-option:hover {
+  color: var(--text-primary);
+  background: var(--bg-control-hover);
+}
+
+.engine-option.active {
+  color: var(--text-primary);
+  background: var(--accent-soft);
+  border-color: var(--accent-ring);
+}
+
+.engine-icon {
+  display: block;
+  flex: 0 0 auto;
+}
+
+.engine-custom-form {
+  width: 310px;
+  max-width: 100%;
+}
+
+.engine-custom-field {
+  width: 100%;
+  height: var(--control-md);
+}
+
 .settings-content {
   width: min(700px, calc(100% - 48px));
   margin: 0 auto;

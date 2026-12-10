@@ -2057,9 +2057,18 @@ fn show_privacy(browser: &Rc<RefCell<Browser>>) {
     window.show_all();
 }
 
-fn new_tab_url(_browser: &Rc<RefCell<Browser>>) -> String {
+fn search_home_url(search_provider: &str) -> String {
+    if let Some(rest) = search_provider.strip_prefix("https://") {
+        if let Some(host) = rest.split('/').next().filter(|h| !h.is_empty()) {
+            return format!("https://{host}/");
+        }
+    }
+    "https://duckduckgo.com/".into()
+}
+
+fn new_tab_url(browser: &Rc<RefCell<Browser>>) -> String {
     if network_enabled() {
-        "https://duckduckgo.com/".into()
+        search_home_url(&browser.borrow().search_provider)
     } else {
         fixture_url("page-b.html")
     }
@@ -3091,10 +3100,11 @@ fn build_shell_view(
 fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserCommand) {
     match command {
         bridge::BrowserCommand::Navigate { url } => {
-            if allowed_navigation(&url) {
-                browser.borrow().address.set_text(&url);
-                navigate_from_address(browser);
+            if browser.borrow().settings_open {
+                close_react_settings(browser);
             }
+            browser.borrow().address.set_text(&url);
+            navigate_from_address(browser);
         }
         bridge::BrowserCommand::CreateTab { url } => {
             let target = url.unwrap_or_else(|| new_tab_url(browser));
@@ -3401,6 +3411,17 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
                         .filter(|v| matches!(*v, "default" | "large"))
                         .map(|v| app.preferences.text_size = v.to_string())
                         .is_some(),
+                    "searchProvider" => value
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|v| {
+                            v.contains("{query}")
+                                && (v.starts_with("https://")
+                                    || v.starts_with("http://localhost")
+                                    || v.starts_with("http://127.0.0.1"))
+                        })
+                        .map(|v| app.search_provider = v.to_string())
+                        .is_some(),
                     _ => false,
                 };
                 if changed {
@@ -3457,6 +3478,7 @@ fn shell_state(browser: &Browser) -> serde_json::Value {
         "sidebarSide":browser.preferences.sidebar_side,
         "density":browser.preferences.density,
         "textSize":browser.preferences.text_size,
+        "searchProvider":browser.search_provider,
         "settingsOpen": browser.settings_open,
         "downloads":browser.downloads.iter().map(|download| serde_json::json!({
             "id": download.id.to_string(), "name": download.name,

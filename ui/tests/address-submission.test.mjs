@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { addressSubmission, normalizeMockAddress } from '../src/addressSubmission.ts';
+import { addressSubmission, looksLikeSearchQuery, normalizeMockAddress } from '../src/addressSubmission.ts';
 
 describe('address entry submission', () => {
   test('preserves typed input for the native URL/search and scheme policy', () => {
@@ -13,6 +13,9 @@ describe('address entry submission', () => {
   test('mock mode follows the same address, domain, search, and unsupported-scheme rules', () => {
     expect(normalizeMockAddress('docs.rs')).toBe('https://docs.rs');
     expect(normalizeMockAddress('Rust ownership')).toBe('https://duckduckgo.com/?q=Rust+ownership');
+    expect(normalizeMockAddress('Rust ownership', 'https://www.google.com/search?q={query}')).toBe('https://www.google.com/search?q=Rust+ownership');
+    expect(looksLikeSearchQuery('Rust ownership')).toBe(true);
+    expect(looksLikeSearchQuery('docs.rs')).toBe(false);
     expect(normalizeMockAddress('javascript:alert(1)')).toBeNull();
   });
 });

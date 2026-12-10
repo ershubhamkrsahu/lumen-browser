@@ -24,7 +24,7 @@ import {
 } from 'lucide-react';
 import type { BrowserBridge, BrowserState, BrowserTab } from './types';
 import { activeTabJustBecameInactive } from './tabMenuState';
-import { addressSubmission } from './addressSubmission';
+import { addressSubmission, DEFAULT_SEARCH_PROVIDER, looksLikeSearchQuery } from './addressSubmission';
 import {
   Button,
   ColorPicker,
@@ -71,6 +71,76 @@ const sideOptions = [
   { value: 'left', label: 'Left' },
   { value: 'right', label: 'Right' },
 ] as const;
+
+const searchEngines = [
+  { id: 'duckduckgo', name: 'DuckDuckGo', url: 'https://duckduckgo.com/?q={query}' },
+  { id: 'google', name: 'Google', url: 'https://www.google.com/search?q={query}' },
+  { id: 'brave', name: 'Brave', url: 'https://search.brave.com/search?q={query}' },
+  { id: 'startpage', name: 'Startpage', url: 'https://www.startpage.com/sp/search?query={query}' },
+  { id: 'kagi', name: 'Kagi', url: 'https://kagi.com/search?q={query}' },
+  { id: 'bing', name: 'Bing', url: 'https://www.bing.com/search?q={query}' },
+] as const;
+
+function matchSearchEngine(provider?: string) {
+  const value = (provider ?? DEFAULT_SEARCH_PROVIDER).toLowerCase();
+  return searchEngines.find((engine) => value.includes(engine.id)) ?? null;
+}
+
+function SearchEngineIcon({ provider }: { provider?: string }) {
+  const id = matchSearchEngine(provider)?.id;
+  if (id === 'google') {
+    return (
+      <svg className="engine-icon" width="15" height="15" viewBox="0 0 18 18" aria-hidden="true">
+        <path fill="#4285F4" d="M17.64 9.2c0-.64-.06-1.25-.16-1.84H9v3.48h4.84a4.14 4.14 0 0 1-1.8 2.72v2.26h2.91c1.7-1.57 2.69-3.88 2.69-6.62Z" />
+        <path fill="#34A853" d="M9 18c2.43 0 4.47-.8 5.96-2.18l-2.91-2.26c-.8.54-1.83.86-3.05.86-2.35 0-4.34-1.58-5.05-3.71H.95v2.33A9 9 0 0 0 9 18Z" />
+        <path fill="#FBBC05" d="M3.95 10.71A5.41 5.41 0 0 1 3.67 9c0-.59.1-1.17.28-1.71V4.96H.95A9 9 0 0 0 0 9c0 1.45.35 2.82.95 4.04l3-2.33Z" />
+        <path fill="#EA4335" d="M9 3.58c1.32 0 2.51.45 3.44 1.35l2.58-2.59C13.46.89 11.43 0 9 0A9 9 0 0 0 .95 4.96l3 2.33C4.66 5.16 6.65 3.58 9 3.58Z" />
+      </svg>
+    );
+  }
+  if (id === 'duckduckgo') {
+    return (
+      <svg className="engine-icon" width="15" height="15" viewBox="0 0 18 18" aria-hidden="true">
+        <circle cx="9" cy="9" r="8.5" fill="#DE5833" />
+        <path fill="#FFF" d="M7.2 4.3c2.1 0 3.7 1.3 3.7 3.2 0 .7-.2 1.3-.5 1.8l2.5.4c.5.1.7.7.2 1-.7.5-1.7.7-2.6.6.1 1-.3 2.1-1.1 2.7H6.6c-.8-.9-1.2-2.2-1.2-3.7V7.4c0-1.8.8-3.1 1.8-3.1Z" />
+        <circle cx="8.4" cy="7.2" r=".8" fill="#1F2937" />
+      </svg>
+    );
+  }
+  if (id === 'brave') {
+    return (
+      <svg className="engine-icon" width="15" height="15" viewBox="0 0 18 18" aria-hidden="true">
+        <path fill="#FB542B" d="M9 1 2.6 3.5l1 7.3L9 17l5.4-6.2 1-7.3L9 1Z" />
+        <path fill="#FFF" d="M9 4.2 5.4 6l.5 4.4L9 13.8l3.1-3.4.5-4.4L9 4.2Zm0 2.2 1.7.9-.3 2.1L9 10.9 7.6 9.4l-.3-2.1L9 6.4Z" />
+      </svg>
+    );
+  }
+  if (id === 'startpage') {
+    return (
+      <svg className="engine-icon" width="15" height="15" viewBox="0 0 18 18" aria-hidden="true">
+        <circle cx="8" cy="8" r="5.5" fill="none" stroke="#4D6AFF" strokeWidth="2.2" />
+        <path stroke="#6366F1" strokeWidth="2.4" strokeLinecap="round" d="m12.2 12.2 3.8 3.8" />
+        <circle cx="8" cy="8" r="2" fill="#22C55E" />
+      </svg>
+    );
+  }
+  if (id === 'kagi') {
+    return (
+      <svg className="engine-icon" width="15" height="15" viewBox="0 0 18 18" aria-hidden="true">
+        <circle cx="9" cy="9" r="8" fill="#FFB319" />
+        <path fill="#1E293B" d="M6.2 4.8h2v3.6l3.4-3.6h2.4l-3.8 4 4 4.4h-2.5L8.2 9.4v3.8h-2V4.8Z" />
+      </svg>
+    );
+  }
+  if (id === 'bing') {
+    return (
+      <svg className="engine-icon" width="15" height="15" viewBox="0 0 18 18" aria-hidden="true">
+        <path fill="#008373" d="M4 2v11.7l3.3 2.1 6.7-3.8V8.4L8.6 6.5l1.1 2.7 1.9.9-4.3 2.4V3.4L4 2Z" />
+      </svg>
+    );
+  }
+  return <Icon as={Search} size="sm" />;
+}
 
 function shellClasses(state: BrowserState, base: string) {
   return `${base} theme-${state.theme} density-${state.density} text-size-${state.textSize ?? 'default'}${state.minimalChrome ? ' minimal-chrome' : ''}`;
@@ -367,6 +437,11 @@ function SidebarChrome({ state, bridge }: { state: BrowserState; bridge: Browser
 }
 
 function SettingsChrome({ state, bridge }: { state: BrowserState; bridge: BrowserBridge }) {
+  const currentProvider = state.searchProvider ?? DEFAULT_SEARCH_PROVIDER;
+  const [customProvider, setCustomProvider] = useState(currentProvider);
+  useEffect(() => {
+    setCustomProvider(currentProvider);
+  }, [currentProvider]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
@@ -378,11 +453,20 @@ function SettingsChrome({ state, bridge }: { state: BrowserState; bridge: Browse
     return () => window.removeEventListener('keydown', onKey);
   }, [bridge]);
   const set = (key: string, value: string | number | boolean) => bridge.dispatch({ type: 'setPreference', key, value });
+  const applyCustomProvider = () => {
+    const trimmed = customProvider.trim();
+    if (trimmed.includes('{query}') && (trimmed.startsWith('https://') || trimmed.startsWith('http://localhost') || trimmed.startsWith('http://127.0.0.1'))) {
+      set('searchProvider', trimmed);
+    } else {
+      setCustomProvider(currentProvider);
+    }
+  };
   const reset = () => {
     set('theme', 'system');
     set('accent', '#6366F1');
     set('density', 'comfortable');
     set('textSize', 'default');
+    set('searchProvider', DEFAULT_SEARCH_PROVIDER);
     set('layout', 'vertical');
     set('sidebarSide', 'left');
     set('sidebarCollapsed', false);
@@ -459,6 +543,48 @@ function SettingsChrome({ state, bridge }: { state: BrowserState; bridge: Browse
         </section>
 
         <section className="settings-section">
+          <h2>Search</h2>
+          <SettingsRow label="Search engine" description="Used when searching directly from the address bar.">
+            <div className="engine-grid" role="group" aria-label="Search engine">
+              {searchEngines.map((engine) => {
+                const selected = currentProvider === engine.url;
+                return (
+                  <button
+                    key={engine.id}
+                    type="button"
+                    className={`engine-option${selected ? ' active' : ''}`}
+                    aria-pressed={selected}
+                    onClick={() => set('searchProvider', engine.url)}
+                  >
+                    <SearchEngineIcon provider={engine.url} />
+                    <span>{engine.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </SettingsRow>
+          <SettingsRow label="Custom search URL" description="Optional template containing {query}.">
+            <form
+              className="engine-custom-form"
+              onSubmit={(event) => {
+                event.preventDefault();
+                applyCustomProvider();
+              }}
+            >
+              <TextField
+                value={customProvider}
+                onChange={(event) => setCustomProvider(event.target.value)}
+                onBlur={applyCustomProvider}
+                aria-label="Custom search URL"
+                placeholder="https://example.com/search?q={query}"
+                leading={<SearchEngineIcon provider={customProvider} />}
+                containerClassName="engine-custom-field"
+              />
+            </form>
+          </SettingsRow>
+        </section>
+
+        <section className="settings-section">
           <h2>Tabs</h2>
           <SettingsRow label="Tab layout" description="Sidebar shows full titles; compact collapses the sidebar to icons.">
             <SegmentedControl label="Tab layout" value={state.layout} options={layoutOptions} onChange={(value) => set('layout', value)} />
@@ -502,10 +628,12 @@ function ToolbarChrome({ state, bridge }: { state: BrowserState; bridge: Browser
   const active = state.tabs.find((tab) => tab.active) ?? state.tabs[0];
   const [value, setValue] = useState(active.url);
   const [revealed, setRevealed] = useState(false);
+  const [editing, setEditing] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const editingAddress = useRef(false);
   const selectAfterValueCommit = useRef(false);
   const lastActiveTabId = useRef(active.id);
+  const activeEngine = matchSearchEngine(state.searchProvider);
   const submit = () => {
     const command = addressSubmission(value);
     if (!command) return;
@@ -529,6 +657,7 @@ function ToolbarChrome({ state, bridge }: { state: BrowserState; bridge: Browser
       const input = inputRef.current;
       if (!input) return;
       editingAddress.current = true;
+      setEditing(true);
       if (input.value !== active.url) {
         selectAfterValueCommit.current = true;
         setValue(active.url);
@@ -611,10 +740,13 @@ function ToolbarChrome({ state, bridge }: { state: BrowserState; bridge: Browser
           onChange={(event) => setValue(event.target.value)}
           onFocus={() => {
             editingAddress.current = true;
+      setEditing(true);
+            setEditing(true);
             bridge.dispatch({ type: 'setChromeFocus', focused: true });
           }}
           onBlur={() => {
             editingAddress.current = false;
+            setEditing(false);
             setValue(active.url);
             bridge.dispatch({ type: 'setChromeFocus', focused: false });
           }}
@@ -626,7 +758,8 @@ function ToolbarChrome({ state, bridge }: { state: BrowserState; bridge: Browser
             }
           }}
           aria-label="Address and search"
-          leading={<Icon as={Lock} size="sm" />}
+          placeholder={`Search with ${activeEngine?.name ?? 'search engine'} or enter address`}
+          leading={editing && looksLikeSearchQuery(value) ? <SearchEngineIcon provider={state.searchProvider} /> : <Icon as={Lock} size="sm" />}
           containerClassName="omnibox"
         />
       </form>
