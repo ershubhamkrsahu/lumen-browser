@@ -1,6 +1,7 @@
 use gtk::atk::prelude::*;
 use gtk::prelude::*;
 mod bridge;
+mod layout_probe;
 use lumen_browser::{
     assign_tab_group, choose_lru_victim, incomplete_download_error, normalize_address,
     save_data_atomic, Bookmark, ClosedTabEntry, HistoryEntry, PersistentData, Preferences,
@@ -2232,6 +2233,7 @@ fn install_react_chrome(
     content_overlay.set_hexpand(true);
     content_overlay.add(content);
     let settings_host = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    settings_host.set_widget_name("lumen-settings-host");
     settings_host.set_vexpand(true);
     settings_host.set_hexpand(true);
     settings_host.hide();
@@ -2291,6 +2293,7 @@ fn install_react_chrome(
         gtk::glib::Propagation::Proceed
     });
     let toolbar_host = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    toolbar_host.set_widget_name("lumen-toolbar-host");
     toolbar_host.set_size_request(
         -1,
         if browser.borrow().preferences.address_hover {
@@ -2302,6 +2305,7 @@ fn install_react_chrome(
     toolbar_host.set_hexpand(true);
     browser.borrow_mut().tab_search_anchor = Some(toolbar_host.clone().upcast());
     let window_controls = gtk::Box::new(gtk::Orientation::Horizontal, 3);
+    window_controls.set_widget_name("lumen-window-controls");
     window_controls
         .style_context()
         .add_class("lumen-window-controls");
@@ -2358,6 +2362,7 @@ fn install_react_chrome(
     }
     let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     let sidebar_host = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    sidebar_host.set_widget_name("lumen-sidebar-host");
     sidebar_host.set_vexpand(true);
     let initial_prefs = browser.borrow().preferences.clone();
     sidebar_host.set_size_request(
@@ -2481,6 +2486,7 @@ fn install_react_chrome(
         }
         gtk::glib::ControlFlow::Continue
     });
+    layout_probe::install(browser, &root, &shell_views);
     Ok(ReactChrome { views: shell_views })
 }
 
@@ -2779,12 +2785,11 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
                     "accent" => value
                         .as_str()
                         .filter(|v| {
-                            matches!(
-                                *v,
-                                "#6366F1" | "#10B981" | "#F59E0B" | "#F43F5E" | "#6B7280"
-                            )
+                            v.len() == 7
+                                && v.starts_with('#')
+                                && v[1..].chars().all(|c| c.is_ascii_hexdigit())
                         })
-                        .map(|v| app.preferences.accent = v.to_string())
+                        .map(|v| app.preferences.accent = v.to_ascii_uppercase())
                         .is_some(),
                     "layout" => value
                         .as_str()
@@ -2821,6 +2826,11 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
                         .as_str()
                         .filter(|v| matches!(*v, "compact" | "comfortable"))
                         .map(|v| app.preferences.density = v.to_string())
+                        .is_some(),
+                    "textSize" => value
+                        .as_str()
+                        .filter(|v| matches!(*v, "default" | "large"))
+                        .map(|v| app.preferences.text_size = v.to_string())
                         .is_some(),
                     _ => false,
                 };
@@ -2889,6 +2899,7 @@ fn shell_state(browser: &Browser) -> serde_json::Value {
         "accent":browser.preferences.accent,
         "sidebarSide":browser.preferences.sidebar_side,
         "density":browser.preferences.density,
+        "textSize":browser.preferences.text_size,
         "settingsOpen": browser.settings_open,
         "downloads":browser.downloads.iter().map(|download| serde_json::json!({
             "id": download.id.to_string(), "name": download.name,

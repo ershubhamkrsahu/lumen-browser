@@ -1,10 +1,78 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { ArrowLeft, ArrowRight, AudioLines, Command, Download, Ellipsis, Globe2, History, LayoutPanelLeft, LoaderCircle, LockKeyhole, Menu, MonitorDown, PanelLeftClose, PanelLeftOpen, Plus, RotateCw, Search, Settings2, ShieldCheck, Sparkles, X } from 'lucide-react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  AudioLines,
+  Command,
+  Download,
+  Ellipsis,
+  Globe2,
+  LayoutPanelLeft,
+  LockKeyhole,
+  Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Plus,
+  RotateCw,
+  Search,
+  Settings2,
+  ShieldCheck,
+  Sparkles,
+  X,
+} from 'lucide-react';
 import type { BrowserBridge, BrowserState, BrowserTab } from './types';
 import { activeTabJustBecameInactive } from './tabMenuState';
+import { addressSubmission } from './addressSubmission';
+import {
+  Button,
+  ColorPicker,
+  IconButton,
+  ListRow,
+  MenuItem,
+  MenuLabel,
+  Modal,
+  Popover,
+  SegmentedControl,
+  SettingsRow,
+  Slider,
+  Switch,
+  TextField,
+  accentStyle,
+} from './ui';
+import './ui/tokens.css';
+import './ui/ui.css';
 import './styles.css';
+
+const themeOptions = [
+  { value: 'system', label: 'System' },
+  { value: 'light', label: 'Light' },
+  { value: 'dark', label: 'Dark' },
+] as const;
+
+const densityOptions = [
+  { value: 'comfortable', label: 'Comfortable' },
+  { value: 'compact', label: 'Compact' },
+] as const;
+
+const textSizeOptions = [
+  { value: 'default', label: 'Default' },
+  { value: 'large', label: 'Larger' },
+] as const;
+
+const layoutOptions = [
+  { value: 'vertical', label: 'Sidebar' },
+  { value: 'compact', label: 'Compact' },
+] as const;
+
+const sideOptions = [
+  { value: 'left', label: 'Left' },
+  { value: 'right', label: 'Right' },
+] as const;
+
+function shellClasses(state: BrowserState, base: string) {
+  return `${base} theme-${state.theme} density-${state.density} text-size-${state.textSize ?? 'default'}`;
+}
 
 export function BrowserShell({ bridge }: { bridge: BrowserBridge }) {
   const [state, setState] = useState<BrowserState | null>(null);
@@ -15,7 +83,35 @@ export function BrowserShell({ bridge }: { bridge: BrowserBridge }) {
   const [query, setQuery] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
   useEffect(() => { bridge.getState().then(setState); return bridge.subscribe(setState); }, [bridge]);
-  useEffect(() => { const onKey = (event: KeyboardEvent) => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'l') { event.preventDefault(); setFocused(true); inputRef.current?.focus(); inputRef.current?.select(); } if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); setPalette(true); } if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 't') { event.preventDefault(); bridge.dispatch({ type: 'createTab' }); } if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'w') { event.preventDefault(); if (state?.tabs.length && active) bridge.dispatch({ type: 'closeTab', id: active.id }); } if (event.key === 'Escape') { setPalette(false); setFocused(false); inputRef.current?.blur(); } }; window.addEventListener('keydown', onKey); return () => window.removeEventListener('keydown', onKey); }, [bridge, state]);
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'l') {
+        event.preventDefault();
+        setFocused(true);
+        inputRef.current?.focus();
+        inputRef.current?.select();
+      }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setPalette(true);
+      }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 't') {
+        event.preventDefault();
+        bridge.dispatch({ type: 'createTab' });
+      }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'w') {
+        event.preventDefault();
+        if (state?.tabs.length && active) bridge.dispatch({ type: 'closeTab', id: active.id });
+      }
+      if (event.key === 'Escape') {
+        setPalette(false);
+        setFocused(false);
+        inputRef.current?.blur();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [bridge, state]);
   if (!state) return <div className="boot">Starting Lumen shell…</div>;
   const chrome = new URLSearchParams(window.location.search).get('chrome');
   if (chrome === 'sidebar') return <SidebarChrome state={state} bridge={bridge} />;
@@ -23,66 +119,323 @@ export function BrowserShell({ bridge }: { bridge: BrowserBridge }) {
   if (chrome === 'settings') return <SettingsChrome state={state} bridge={bridge} />;
   const active = state.tabs.find((tab) => tab.active) ?? state.tabs[0];
   const visibleTabs = state.tabs.filter((tab) => tab.workspaceId === state.activeWorkspaceId);
-  const submit = () => { const value = omnibox.trim(); if (!value) return; const url = /^(https?:|lumen:|file:)/.test(value) ? value : `https://duckduckgo.com/?q=${encodeURIComponent(value)}`; bridge.dispatch({ type: 'navigate', url }); setFocused(false); inputRef.current?.blur(); };
+  const submit = () => {
+    const command = addressSubmission(omnibox);
+    if (!command) return;
+    bridge.dispatch(command);
+    setFocused(false);
+    inputRef.current?.blur();
+  };
   const filteredTabs = state.tabs.filter((tab) => `${tab.title} ${tab.host}`.toLowerCase().includes(query.toLowerCase()));
-  return <div className={`browser-shell theme-${state.theme} layout-${state.layout} sidebar-${state.sidebarSide}`} style={{ '--accent': state.accent } as CSSProperties}>
-    <aside className={`sidebar ${state.sidebarCollapsed ? 'collapsed' : ''}`}>
-      <div className="brand"><Sparkles size={16} /><span>Lumen</span><button className="icon-button rail-toggle" onClick={() => bridge.dispatch({ type: 'setPreference', key: 'sidebarCollapsed', value: !state.sidebarCollapsed })} aria-label="Toggle sidebar"><PanelLeftClose size={15} /></button></div>
-      <div className="essentials"><div className="section-label">Essentials</div>{['GitHub', 'Mail', 'Docs', 'Localhost'].map((item) => <button className="essential" key={item}><Globe2 size={14} /><span>{item}</span></button>)}</div>
-      <div className="tab-list"><div className="section-row"><span className="section-label">{state.workspaces.find((w) => w.id === state.activeWorkspaceId)?.name}</span><button className="icon-button" aria-label="Create tab" onClick={() => bridge.dispatch({ type: 'createTab' })}><Plus size={15} /></button></div>{visibleTabs.map((tab) => <TabItem key={tab.id} tab={tab} bridge={bridge} onActivate={() => bridge.dispatch({ type: 'activateTab', id: tab.id })} onClose={() => bridge.dispatch({ type: 'closeTab', id: tab.id })} />)}</div>
-      <div className="sidebar-footer"><button className="workspace"><span className="workspace-dot" />{state.workspaces.find((w) => w.id === state.activeWorkspaceId)?.name}<Ellipsis size={14} /></button><button className="footer-action"><Download size={15} /><span>Downloads</span>{state.downloads.length > 0 && <b>1</b>}</button><button className="footer-action" onClick={() => setSettings(true)}><Settings2 size={15} /><span>Settings</span></button></div>
-    </aside>
-    <main className="main-pane">
-      <header className="toolbar"><div className="window-controls"><button className="traffic close" aria-label="Close window" /><button className="traffic minimize" aria-label="Minimize window" /><button className="traffic maximize" aria-label="Maximize window" /></div><button className="icon-button" aria-label="Back" disabled={!state.canBack} onClick={() => bridge.dispatch({ type: 'back', id: active.id })}><ArrowLeft size={16} /></button><button className="icon-button" aria-label="Forward" disabled={!state.canForward} onClick={() => bridge.dispatch({ type: 'forward', id: active.id })}><ArrowRight size={16} /></button><button className="icon-button" aria-label={state.isLoading ? 'Stop' : 'Reload'} onClick={() => bridge.dispatch({ type: state.isLoading ? 'stop' : 'reload', id: active.id } as never)}>{state.isLoading ? <X size={16} /> : <RotateCw size={16} />}</button><form className={`omnibox ${focused ? 'focused' : ''}`} onSubmit={(event) => { event.preventDefault(); submit(); }}><LockKeyhole size={13} /><input ref={inputRef} value={focused ? omnibox : (active.host || active.url)} onChange={(event) => setOmnibox(event.target.value)} onFocus={() => { setFocused(true); setOmnibox(active.url); }} onBlur={() => setFocused(false)} aria-label="Address and search" placeholder="Search or enter address" /><kbd>⌘L</kbd><ShieldCheck size={14} /></form><button className="icon-button" aria-label="Open command palette" onClick={() => setPalette(true)}><Command size={16} /></button><button className="icon-button" aria-label="Main menu"><Menu size={17} /></button></header>
-      {focused && <div className="omnibox-popover"><div className="popover-label">Search Lumen</div><button onMouseDown={(event) => event.preventDefault()} onClick={submit}><Search size={15} />Search or open <span>{omnibox || 'a URL'}</span><kbd>Enter</kbd></button><div className="popover-label">Open tabs</div>{state.tabs.slice(0, 4).map((tab) => <button key={tab.id} onMouseDown={(event) => event.preventDefault()} onClick={() => { bridge.dispatch({ type: 'activateTab', id: tab.id }); setFocused(false); }}><Globe2 size={14} />{tab.title}<small>{tab.host}</small></button>)}</div>}
-      <div className="viewport-frame"><div className="page-ghost"><div className="page-topline"><span><LockKeyhole size={12} />{active.host}</span><span>{state.engine.sandbox ? 'Sandboxed renderer' : 'Engine protection unavailable'}</span></div><h1>{active.title}</h1><p>WebKitGTK page viewport · {state.engine.memoryMiB ? `${state.engine.memoryMiB} MiB shell estimate` : 'memory unavailable'}</p><div className="page-line" /><div className="page-line short" /></div></div>
-      {state.downloads.length > 0 && <DownloadsPill state={state} />}
-    </main>
-    {palette && <CommandPalette tabs={filteredTabs} query={query} setQuery={setQuery} onClose={() => setPalette(false)} onActivate={(id) => { bridge.dispatch({ type: 'activateTab', id }); setPalette(false); }} onNewTab={() => { bridge.dispatch({ type: 'createTab' }); setPalette(false); }} />}
-    {settings && <SettingsModal state={state} bridge={bridge} onClose={() => setSettings(false)} />}
-  </div>;
+  return (
+    <div
+      className={shellClasses(state, `browser-shell layout-${state.layout} sidebar-${state.sidebarSide}`)}
+      style={accentStyle(state.accent)}
+    >
+      <aside className={`sidebar ${state.sidebarCollapsed ? 'collapsed' : ''}`}>
+        <div className="brand">
+          <Sparkles size={16} />
+          <span>Lumen</span>
+          <IconButton
+            className="rail-toggle"
+            label={state.sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            onClick={() => bridge.dispatch({ type: 'setPreference', key: 'sidebarCollapsed', value: !state.sidebarCollapsed })}
+          >
+            {state.sidebarCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
+          </IconButton>
+        </div>
+        <div className="essentials">
+          <div className="section-label">Essentials</div>
+          {['GitHub', 'Mail', 'Docs', 'Localhost'].map((item) => (
+            <ListRow key={item} className="essential" icon={<Globe2 size={14} />} title={item} />
+          ))}
+        </div>
+        <div className="tab-list">
+          <div className="section-row">
+            <span className="section-label">{state.workspaces.find((workspace) => workspace.id === state.activeWorkspaceId)?.name}</span>
+            <IconButton label="Create tab" onClick={() => bridge.dispatch({ type: 'createTab' })}>
+              <Plus size={15} />
+            </IconButton>
+          </div>
+          {visibleTabs.map((tab) => (
+            <TabItem
+              key={tab.id}
+              tab={tab}
+              bridge={bridge}
+              onActivate={() => bridge.dispatch({ type: 'activateTab', id: tab.id })}
+              onClose={() => bridge.dispatch({ type: 'closeTab', id: tab.id })}
+            />
+          ))}
+        </div>
+        <div className="sidebar-footer">
+          <Button variant="ghost" className="workspace">
+            <span className="workspace-dot" />
+            {state.workspaces.find((workspace) => workspace.id === state.activeWorkspaceId)?.name}
+            <Ellipsis size={14} />
+          </Button>
+          <Button variant="ghost" className="footer-action">
+            <Download size={15} />
+            <span>Downloads</span>
+            {state.downloads.length > 0 ? <b>1</b> : null}
+          </Button>
+          <Button variant="ghost" className="footer-action" onClick={() => setSettings(true)}>
+            <Settings2 size={15} />
+            <span>Settings</span>
+          </Button>
+        </div>
+      </aside>
+      <main className="main-pane">
+        <header className="toolbar">
+          <div className="window-controls" aria-label="Window controls">
+            <button className="traffic close" aria-label="Close window" />
+            <button className="traffic minimize" aria-label="Minimize window" />
+            <button className="traffic maximize" aria-label="Maximize window" />
+          </div>
+          <IconButton label="Back" disabled={!state.canBack} onClick={() => bridge.dispatch({ type: 'back', id: active.id })}>
+            <ArrowLeft size={16} />
+          </IconButton>
+          <IconButton label="Forward" disabled={!state.canForward} onClick={() => bridge.dispatch({ type: 'forward', id: active.id })}>
+            <ArrowRight size={16} />
+          </IconButton>
+          <IconButton
+            label={state.isLoading ? 'Stop' : 'Reload'}
+            onClick={() => bridge.dispatch({ type: state.isLoading ? 'stop' : 'reload', id: active.id } as never)}
+          >
+            {state.isLoading ? <X size={16} /> : <RotateCw size={16} />}
+          </IconButton>
+          <form className="toolbar-address" onSubmit={(event) => { event.preventDefault(); submit(); }}>
+            <TextField
+              inputRef={inputRef}
+              value={focused ? omnibox : active.host || active.url}
+              onChange={(event) => setOmnibox(event.target.value)}
+              onFocus={() => { setFocused(true); setOmnibox(active.url); }}
+              onBlur={() => setFocused(false)}
+              aria-label="Address and search"
+              placeholder="Search or enter address"
+              leading={<LockKeyhole size={13} />}
+              trailing={<><kbd>Ctrl L</kbd><ShieldCheck size={14} /></>}
+              containerClassName="omnibox"
+            />
+          </form>
+          <IconButton label="Open command palette" onClick={() => setPalette(true)}>
+            <Command size={16} />
+          </IconButton>
+          <IconButton label="Main menu">
+            <Menu size={17} />
+          </IconButton>
+        </header>
+        {focused ? (
+          <Popover label="Address suggestions" role="dialog" className="omnibox-popover">
+            <MenuLabel>Search Lumen</MenuLabel>
+            <MenuItem onSelect={submit} icon={<Search size={15} />} shortcut="Enter">
+              Search or open {omnibox || 'a URL'}
+            </MenuItem>
+            <MenuLabel>Open tabs</MenuLabel>
+            {state.tabs.slice(0, 4).map((tab) => (
+              <ListRow
+                key={tab.id}
+                icon={<Globe2 size={14} />}
+                title={tab.title}
+                meta={tab.host}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => { bridge.dispatch({ type: 'activateTab', id: tab.id }); setFocused(false); }}
+              />
+            ))}
+          </Popover>
+        ) : null}
+        <div className="viewport-frame">
+          <div className="page-ghost">
+            <div className="page-topline">
+              <span><LockKeyhole size={12} />{active.host}</span>
+              <span>{state.engine.sandbox ? 'Sandboxed renderer' : 'Engine protection unavailable'}</span>
+            </div>
+            <h1>{active.title}</h1>
+            <p>WebKitGTK page viewport · {state.engine.memoryMiB ? `${state.engine.memoryMiB} MiB shell estimate` : 'memory unavailable'}</p>
+            <div className="page-line" />
+            <div className="page-line short" />
+          </div>
+        </div>
+        {state.downloads.length > 0 ? <DownloadsPill state={state} /> : null}
+      </main>
+      {palette ? (
+        <CommandPalette
+          tabs={filteredTabs}
+          query={query}
+          setQuery={setQuery}
+          onClose={() => setPalette(false)}
+          onActivate={(id) => { bridge.dispatch({ type: 'activateTab', id }); setPalette(false); }}
+          onNewTab={() => { bridge.dispatch({ type: 'createTab' }); setPalette(false); }}
+        />
+      ) : null}
+      {settings ? <SettingsModal state={state} bridge={bridge} onClose={() => setSettings(false)} /> : null}
+    </div>
+  );
 }
 
 function SidebarChrome({ state, bridge }: { state: BrowserState; bridge: BrowserBridge }) {
   const tabs = state.tabs.filter((tab) => tab.workspaceId === state.activeWorkspaceId);
   const [collapsedGroups, setCollapsedGroups] = useState<string[]>([]);
-  const shellClass = `native-sidebar theme-${state.theme} density-${state.density}${state.transparency ? ' translucent' : ''}`;
-  const workspace = state.workspaces.find((w) => w.id === state.activeWorkspaceId)?.name ?? 'Research';
-  const renderTab = (tab: BrowserTab) => <TabItem key={tab.id} tab={tab} bridge={bridge} onActivate={() => bridge.dispatch({ type: 'activateTab', id: tab.id })} onClose={() => bridge.dispatch({ type: 'closeTab', id: tab.id })} />;
+  const shellClass = shellClasses(
+    state,
+    `native-sidebar${state.transparency ? ' translucent' : ''}${state.sidebarSide === 'right' ? ' sidebar-right' : ''}${state.sidebarCollapsed ? ' sidebar-collapsed' : ''}`,
+  );
+  const workspace = state.workspaces.find((item) => item.id === state.activeWorkspaceId)?.name ?? 'Research';
+  const renderTab = (tab: BrowserTab) => (
+    <TabItem
+      key={tab.id}
+      tab={tab}
+      bridge={bridge}
+      onActivate={() => bridge.dispatch({ type: 'activateTab', id: tab.id })}
+      onClose={() => bridge.dispatch({ type: 'closeTab', id: tab.id })}
+    />
+  );
   const pinnedTabs = tabs.filter((tab) => tab.pinned);
   const plainTabs = tabs.filter((tab) => !tab.pinned && !tab.group);
   const groups = [...new Set(tabs.filter((tab) => !tab.pinned && tab.group).map((tab) => tab.group!))];
-  return <div className={shellClass} style={{ '--accent': state.accent } as CSSProperties}>
-    <div className="sidebar-heading"><span>{workspace}</span><button className="icon-button" aria-label="New tab" title="New tab" onClick={() => bridge.dispatch({ type: 'createTab' })}><Plus size={15} /></button><button className="icon-button" aria-label="Collapse sidebar" title="Collapse sidebar" onClick={() => bridge.dispatch({ type: 'setPreference', key: 'sidebarCollapsed', value: !state.sidebarCollapsed })}><PanelLeftClose size={15} /></button></div>
-    <div className="tab-list">
-      {pinnedTabs.length > 0 && <div className="tab-group-heading pinned-heading">Pinned</div>}{pinnedTabs.map(renderTab)}
-      {plainTabs.map(renderTab)}
-      {groups.map((group) => <section className="tab-group" key={group}>
-        <button className="tab-group-heading" aria-expanded={!collapsedGroups.includes(group)} onClick={() => setCollapsedGroups((items) => items.includes(group) ? items.filter((item) => item !== group) : [...items, group])}><span>{collapsedGroups.includes(group) ? '▸' : '▾'}</span>{group}</button>
-        {!collapsedGroups.includes(group) && tabs.filter((tab) => !tab.pinned && tab.group === group).map(renderTab)}
-      </section>)}
+  return (
+    <div className={shellClass} style={accentStyle(state.accent)}>
+      <div className="sidebar-heading">
+        <span>{workspace}</span>
+        <IconButton label="New tab" onClick={() => bridge.dispatch({ type: 'createTab' })}>
+          <Plus size={15} />
+        </IconButton>
+        <IconButton
+          label={state.sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          onClick={() => bridge.dispatch({ type: 'setPreference', key: 'sidebarCollapsed', value: !state.sidebarCollapsed })}
+        >
+          {state.sidebarCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
+        </IconButton>
+      </div>
+      <div className="tab-list">
+        {pinnedTabs.length > 0 ? <div className="tab-group-heading pinned-heading">Pinned</div> : null}
+        {pinnedTabs.map(renderTab)}
+        {plainTabs.map(renderTab)}
+        {groups.map((group) => (
+          <section className="tab-group" key={group}>
+            <button
+              className="tab-group-heading"
+              aria-expanded={!collapsedGroups.includes(group)}
+              onClick={() => setCollapsedGroups((items) => items.includes(group) ? items.filter((item) => item !== group) : [...items, group])}
+            >
+              <span>{collapsedGroups.includes(group) ? '▸' : '▾'}</span>
+              {group}
+            </button>
+            {!collapsedGroups.includes(group) && tabs.filter((tab) => !tab.pinned && tab.group === group).map(renderTab)}
+          </section>
+        ))}
+      </div>
+      {state.downloads.length > 0 ? (
+        <Button variant="ghost" className="footer-action" onClick={() => bridge.dispatch({ type: 'openDownloads' })}>
+          <Download size={15} />
+          <span>Downloads</span>
+          <b>{state.downloads.filter((item) => item.status === 'downloading').length || state.downloads.length}</b>
+        </Button>
+      ) : null}
     </div>
-    {state.downloads.length > 0 && <button className="footer-action" onClick={() => bridge.dispatch({ type: 'openDownloads' })}><Download size={15} /><span>Downloads</span><b>{state.downloads.filter((item) => item.status === 'downloading').length || state.downloads.length}</b></button>}
-  </div>;
+  );
 }
 
-function PreferenceRow({ label, children }: { label: string; children: ReactNode }) { return <div className="native-preference"><span>{label}</span>{children}</div>; }
-
 function SettingsChrome({ state, bridge }: { state: BrowserState; bridge: BrowserBridge }) {
-  useEffect(() => { const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); bridge.dispatch({ type: 'closeSettings' }); } }; window.addEventListener('keydown', onKey); return () => window.removeEventListener('keydown', onKey); }, [bridge]);
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        bridge.dispatch({ type: 'closeSettings' });
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [bridge]);
   const set = (key: string, value: string | number | boolean) => bridge.dispatch({ type: 'setPreference', key, value });
-  return <div className={`settings-page theme-${state.theme}`} style={{ '--accent': state.accent } as CSSProperties}>
-    <div className="settings-content"><div className="settings-page-heading"><button className="icon-button" aria-label="Close Settings" onClick={() => bridge.dispatch({ type: 'closeSettings' })}><ArrowLeft size={16} /></button><div><span className="eyebrow">Lumen</span><h1>Settings</h1><p>Browser chrome preferences. Websites keep their own colors.</p></div></div>
-      <section className="settings-section"><h2>Appearance</h2><PreferenceRow label="Theme"><div className="native-segmented">{(['system', 'light', 'dark'] as const).map((theme) => <button className={state.theme === theme ? 'selected' : ''} key={theme} onClick={() => set('theme', theme)}>{theme}</button>)}</div></PreferenceRow><PreferenceRow label="Accent"><div className="native-swatches">{[['#6366F1', 'Indigo'], ['#10B981', 'Emerald'], ['#F59E0B', 'Amber'], ['#F43F5E', 'Rose'], ['#6B7280', 'Monochrome']].map(([accent, label]) => <button title={label} aria-label={label} className={state.accent === accent ? 'selected' : ''} style={{ '--swatch': accent } as CSSProperties} key={accent} onClick={() => set('accent', accent)} />)}</div></PreferenceRow><PreferenceRow label="Density"><div className="native-segmented"><button className={state.density === 'comfortable' ? 'selected' : ''} onClick={() => set('density', 'comfortable')}>Comfortable</button><button className={state.density === 'compact' ? 'selected' : ''} onClick={() => set('density', 'compact')}>Compact</button></div></PreferenceRow></section>
-      <section className="settings-section"><h2>Tabs</h2><PreferenceRow label="Tab layout"><div className="native-segmented"><button className={state.layout === 'vertical' ? 'selected' : ''} onClick={() => set('layout', 'vertical')}>Sidebar</button><button className={state.layout === 'compact' ? 'selected' : ''} onClick={() => set('layout', 'compact')}>Compact</button></div></PreferenceRow><PreferenceRow label="Sidebar position"><div className="native-segmented"><button className={state.sidebarSide === 'left' ? 'selected' : ''} onClick={() => set('sidebarSide', 'left')}>Left</button><button className={state.sidebarSide === 'right' ? 'selected' : ''} onClick={() => set('sidebarSide', 'right')}>Right</button></div></PreferenceRow></section>
-      <section className="settings-section"><h2>Privacy</h2><PreferenceRow label="Tracking protection"><span className="settings-value"><ShieldCheck size={14} /> Active</span></PreferenceRow><PreferenceRow label="Memory saver"><span className="settings-value">Opt-in</span></PreferenceRow></section>
-      <PreferenceRow label="Sidebar width"><input aria-label="Sidebar width" type="range" min="180" max="360" step="10" value={state.sidebarWidth ?? 240} onChange={event => set('sidebarWidth', Number(event.target.value))} /><span>{state.sidebarWidth ?? 240}px</span></PreferenceRow>
-      <PreferenceRow label="Expand collapsed sidebar on hover"><input type="checkbox" aria-label="Expand collapsed sidebar on hover" checked={!!state.sidebarHover} onChange={event => set('sidebarHover', event.target.checked)} /></PreferenceRow>
-      <PreferenceRow label="Hide address bar until hover"><input type="checkbox" aria-label="Hide address bar until hover" checked={!!state.addressHover} onChange={event => set('addressHover', event.target.checked)} /></PreferenceRow>
-      <PreferenceRow label="Translucent browser chrome"><input type="checkbox" aria-label="Translucent browser chrome" checked={!!state.transparency} onChange={event => set('transparency', event.target.checked)} /></PreferenceRow>
-      <p className="settings-note">Translucency applies to browser chrome. Background blur is controlled by the compositor and may not be available.</p>
-      <button className="native-reset" onClick={() => { set('theme', 'system'); set('accent', '#6366F1'); set('density', 'comfortable'); set('layout', 'vertical'); set('sidebarSide', 'left'); set('sidebarCollapsed', false); set('sidebarHover', false); set('sidebarWidth', 240); set('addressHover', false); set('transparency', false); }}>Restore appearance defaults</button>
-    </div></div>;
+  const reset = () => {
+    set('theme', 'system');
+    set('accent', '#6366F1');
+    set('density', 'comfortable');
+    set('textSize', 'default');
+    set('layout', 'vertical');
+    set('sidebarSide', 'left');
+    set('sidebarCollapsed', false);
+    set('sidebarHover', false);
+    set('sidebarWidth', 240);
+    set('addressHover', false);
+    set('transparency', false);
+  };
+  return (
+    <div className={shellClasses(state, 'settings-page')} style={accentStyle(state.accent)}>
+      <div className="settings-content">
+        <div className="settings-page-heading">
+          <IconButton label="Close Settings" onClick={() => bridge.dispatch({ type: 'closeSettings' })}>
+            <ArrowLeft size={16} />
+          </IconButton>
+          <div>
+            <span className="eyebrow">Lumen</span>
+            <h1>Settings</h1>
+            <p>Browser chrome preferences. Websites keep their own colors.</p>
+          </div>
+        </div>
+
+        <section className="settings-section">
+          <h2>Appearance</h2>
+          <SettingsRow label="Theme" description="Applied to browser chrome immediately.">
+            <SegmentedControl label="Theme" value={state.theme} options={themeOptions} onChange={(value) => set('theme', value)} />
+          </SettingsRow>
+          <SettingsRow label="Accent" description="Used for focus, selection and active chrome.">
+            <ColorPicker value={state.accent} onChange={(value) => set('accent', value)} />
+          </SettingsRow>
+          <SettingsRow label="Density" description="Changes row and control height without hiding information.">
+            <SegmentedControl label="Density" value={state.density} options={densityOptions} onChange={(value) => set('density', value)} />
+          </SettingsRow>
+          <SettingsRow label="Text size" description="Increases browser chrome text while websites keep their own type.">
+            <SegmentedControl
+              label="Text size"
+              value={state.textSize ?? 'default'}
+              options={textSizeOptions}
+              onChange={(value) => set('textSize', value)}
+            />
+          </SettingsRow>
+          <SettingsRow label="Translucent browser chrome" description="Background blur remains compositor-managed.">
+            <Switch checked={!!state.transparency} onChange={(value) => set('transparency', value)} label="Translucent browser chrome" />
+          </SettingsRow>
+        </section>
+
+        <section className="settings-section">
+          <h2>Tabs</h2>
+          <SettingsRow label="Tab layout" description="Sidebar shows full titles; compact keeps the toolbar only.">
+            <SegmentedControl label="Tab layout" value={state.layout} options={layoutOptions} onChange={(value) => set('layout', value)} />
+          </SettingsRow>
+          <SettingsRow label="Sidebar position">
+            <SegmentedControl label="Sidebar position" value={state.sidebarSide} options={sideOptions} onChange={(value) => set('sidebarSide', value)} />
+          </SettingsRow>
+        </section>
+
+        <section className="settings-section">
+          <h2>Sidebar</h2>
+          <SettingsRow label="Sidebar width" description="Width of the expanded sidebar.">
+            <Slider label="Sidebar width" min={180} max={360} step={10} value={state.sidebarWidth ?? 240} onChange={(value) => set('sidebarWidth', value)} format={(value) => `${value}px`} />
+          </SettingsRow>
+          <SettingsRow label="Expand collapsed sidebar on hover" description="Reveals the sidebar temporarily while the rail is collapsed.">
+            <Switch checked={!!state.sidebarHover} onChange={(value) => set('sidebarHover', value)} label="Expand collapsed sidebar on hover" />
+          </SettingsRow>
+          <SettingsRow label="Hide address bar until hover" description="Auto-hidden toolbar returns on pointer hover, keyboard focus or an open popover.">
+            <Switch checked={!!state.addressHover} onChange={(value) => set('addressHover', value)} label="Hide address bar until hover" />
+          </SettingsRow>
+        </section>
+
+        <section className="settings-section">
+          <h2>Privacy</h2>
+          <SettingsRow label="Tracking protection">
+            <span className="settings-value"><ShieldCheck size={14} /> Active</span>
+          </SettingsRow>
+          <SettingsRow label="Memory saver">
+            <span className="settings-value">Opt-in</span>
+          </SettingsRow>
+        </section>
+
+        <p className="settings-note">Translucency applies to browser chrome. Background blur is controlled by the compositor and may not be available.</p>
+        <Button variant="secondary" className="settings-reset" onClick={reset}>Restore appearance defaults</Button>
+      </div>
+    </div>
+  );
 }
 
 function ToolbarChrome({ state, bridge }: { state: BrowserState; bridge: BrowserBridge }) {
@@ -92,7 +445,12 @@ function ToolbarChrome({ state, bridge }: { state: BrowserState; bridge: Browser
   const editingAddress = useRef(false);
   const selectAfterValueCommit = useRef(false);
   const lastActiveTabId = useRef(active.id);
-  const submit = () => { const raw = value.trim(); if (!raw) return; const url = /^(https?:|lumen:|file:)/.test(raw) ? raw : `https://duckduckgo.com/?q=${encodeURIComponent(raw)}`; bridge.dispatch({ type: 'navigate', url }); inputRef.current?.blur(); };
+  const submit = () => {
+    const command = addressSubmission(value);
+    if (!command) return;
+    bridge.dispatch(command);
+    inputRef.current?.blur();
+  };
   useEffect(() => {
     const switchedTabs = lastActiveTabId.current !== active.id;
     lastActiveTabId.current = active.id;
@@ -130,8 +488,62 @@ function ToolbarChrome({ state, bridge }: { state: BrowserState; bridge: Browser
       if (trustedWindow.__lumenFocusAddress === focusAddress) delete trustedWindow.__lumenFocusAddress;
     };
   }, [active.url]);
-  const classes = `native-toolbar theme-${state.theme}${state.addressHover ? ' address-auto-hide' : ''}${state.transparency ? ' translucent' : ''}`;
-  return <div className={classes} style={{ '--accent': state.accent } as CSSProperties}><button className="icon-button" aria-label="Back" title="Back" disabled={!state.canBack} onClick={() => bridge.dispatch({ type: 'back', id: active.id })}><ArrowLeft size={16} /></button><button className="icon-button" aria-label="Forward" title="Forward" disabled={!state.canForward} onClick={() => bridge.dispatch({ type: 'forward', id: active.id })}><ArrowRight size={16} /></button><button className="icon-button" aria-label={state.isLoading ? 'Stop' : 'Reload'} title={state.isLoading ? 'Stop' : 'Reload'} onClick={() => bridge.dispatch({ type: state.isLoading ? 'stop' : 'reload', id: active.id } as never)}>{state.isLoading ? <X size={16} /> : <RotateCw size={16} />}</button><form className="omnibox" onSubmit={(event) => { event.preventDefault(); submit(); }}><LockKeyhole size={13} /><input ref={inputRef} value={value} onChange={(event) => setValue(event.target.value)} onFocus={() => { editingAddress.current = true; bridge.dispatch({ type: 'setChromeFocus', focused: true }); }} onBlur={() => { editingAddress.current = false; setValue(active.url); bridge.dispatch({ type: 'setChromeFocus', focused: false }); }} onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); inputRef.current?.blur(); bridge.dispatch({ type: 'focusPage' }); } }} aria-label="Address and search" /></form><button className="icon-button" aria-label="Main menu" title="Main menu" onClick={() => bridge.dispatch({ type: 'openMenu' })}><Menu size={17} /></button></div>;
+  const classes = shellClasses(
+    state,
+    `native-toolbar${state.addressHover ? ' address-auto-hide' : ''}${state.transparency ? ' translucent' : ''}`,
+  );
+  return (
+    <div className={classes} style={accentStyle(state.accent)}>
+      <IconButton label="Back" variant="toolbar" disabled={!state.canBack} onClick={() => bridge.dispatch({ type: 'back', id: active.id })}>
+        <ArrowLeft size={16} />
+      </IconButton>
+      <IconButton label="Forward" variant="toolbar" disabled={!state.canForward} onClick={() => bridge.dispatch({ type: 'forward', id: active.id })}>
+        <ArrowRight size={16} />
+      </IconButton>
+      <IconButton
+        label={state.isLoading ? 'Stop' : 'Reload'}
+        variant="toolbar"
+        onClick={() => bridge.dispatch({ type: state.isLoading ? 'stop' : 'reload', id: active.id } as never)}
+      >
+        {state.isLoading ? <X size={16} /> : <RotateCw size={16} />}
+      </IconButton>
+      <form
+        className="toolbar-address"
+        onSubmit={(event) => {
+          event.preventDefault();
+          submit();
+        }}
+      >
+        <TextField
+          inputRef={inputRef}
+          value={value}
+          onChange={(event) => setValue(event.target.value)}
+          onFocus={() => {
+            editingAddress.current = true;
+            bridge.dispatch({ type: 'setChromeFocus', focused: true });
+          }}
+          onBlur={() => {
+            editingAddress.current = false;
+            setValue(active.url);
+            bridge.dispatch({ type: 'setChromeFocus', focused: false });
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              event.preventDefault();
+              inputRef.current?.blur();
+              bridge.dispatch({ type: 'focusPage' });
+            }
+          }}
+          aria-label="Address and search"
+          leading={<LockKeyhole size={13} />}
+          containerClassName="omnibox"
+        />
+      </form>
+      <IconButton label="Main menu" variant="toolbar" onClick={() => bridge.dispatch({ type: 'openMenu' })}>
+        <Menu size={17} />
+      </IconButton>
+    </div>
+  );
 }
 
 function TabItem({ tab, bridge, onActivate, onClose }: { tab: BrowserTab; bridge: BrowserBridge; onActivate: () => void; onClose: () => void }) {
@@ -151,26 +563,194 @@ function TabItem({ tab, bridge, onActivate, onClose }: { tab: BrowserTab; bridge
   }, [tab.active]);
   useEffect(() => {
     if (!menuOpen) return;
-    const dismiss = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); setMenuOpen(false); setGroupEntryOpen(false); menuTriggerRef.current?.focus(); } };
-    const outside = (event: PointerEvent) => { if (!itemRef.current?.contains(event.target as Node)) { setMenuOpen(false); setGroupEntryOpen(false); } };
-    const resize = () => { setMenuOpen(false); setGroupEntryOpen(false); };
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setMenuOpen(false);
+        setGroupEntryOpen(false);
+        menuTriggerRef.current?.focus();
+      }
+    };
+    const outside = (event: PointerEvent) => {
+      if (!itemRef.current?.contains(event.target as Node)) {
+        setMenuOpen(false);
+        setGroupEntryOpen(false);
+      }
+    };
+    const resize = () => {
+      setMenuOpen(false);
+      setGroupEntryOpen(false);
+    };
     window.addEventListener('keydown', dismiss);
     window.addEventListener('pointerdown', outside);
     window.addEventListener('resize', resize);
-    return () => { window.removeEventListener('keydown', dismiss); window.removeEventListener('pointerdown', outside); window.removeEventListener('resize', resize); };
+    return () => {
+      window.removeEventListener('keydown', dismiss);
+      window.removeEventListener('pointerdown', outside);
+      window.removeEventListener('resize', resize);
+    };
   }, [menuOpen]);
   const saveGroup = () => {
     bridge.dispatch({ type: 'setTabGroup', id: tab.id, name: groupName.trim() || null });
     setMenuOpen(false);
     setGroupEntryOpen(false);
   };
-  return <div className={`tab-item ${tab.active ? 'active' : ''} ${tab.status ?? ''}`} ref={itemRef}>
-    <button className="tab-main" onClick={onActivate}><span className="favicon"><Globe2 size={12} /></span><span className="tab-title">{tab.title}</span>{tab.pinned && <span className="pin-marker" aria-label="Pinned">•</span>}{tab.status === 'audio' && <AudioLines size={12} />}{tab.status === 'unread' && <i className="unread-dot" />}</button>
-    <button ref={menuTriggerRef} className="tab-menu-trigger" aria-label={`Tab actions for ${tab.title}`} title="Tab actions" aria-expanded={menuOpen} onClick={() => { if (menuOpen) { setMenuOpen(false); setGroupEntryOpen(false); return; } const rect = itemRef.current?.getBoundingClientRect(); if (rect) { const height = tab.group ? 112 : 80; const below = rect.bottom + height + 4 <= window.innerHeight; setMenuStyle({ position: 'fixed', top: below ? rect.bottom + 4 : Math.max(4, rect.top - height - 4), right: Math.max(4, window.innerWidth - rect.right) }); } setMenuOpen(true); }}><Ellipsis size={14} /></button>
-    <button className="tab-close" onClick={onClose} aria-label={`Close ${tab.title}`}><X size={13} /></button>
-    {menuOpen && <div className="tab-context-menu" role="menu" style={menuStyle}><button role="menuitem" onClick={() => { bridge.dispatch({ type: 'togglePinned', id: tab.id }); setMenuOpen(false); setGroupEntryOpen(false); }}>{tab.pinned ? 'Unpin tab' : 'Pin tab'}</button><button role="menuitem" onClick={() => setGroupEntryOpen((open) => !open)}>{tab.group ? `Move from ${tab.group}…` : 'Add to group…'}</button>{groupEntryOpen && <form className="group-entry" onSubmit={(event) => { event.preventDefault(); saveGroup(); }}><input autoFocus aria-label="Tab group name" maxLength={32} value={groupName} onChange={(event) => setGroupName(event.target.value)} placeholder="Group name" /><button type="submit">Save</button></form>}{tab.group && <button role="menuitem" onClick={() => { bridge.dispatch({ type: 'setTabGroup', id: tab.id, name: null }); setMenuOpen(false); setGroupEntryOpen(false); }}>Remove from group</button>}</div>}
-  </div>;
+  return (
+    <div className={`tab-item ${tab.active ? 'active' : ''} ${tab.status ?? ''}`} ref={itemRef}>
+      <button className="tab-main" onClick={onActivate}>
+        <span className="favicon"><Globe2 size={12} /></span>
+        <span className="tab-title">{tab.title}</span>
+        {tab.pinned ? <span className="pin-marker" aria-label="Pinned">•</span> : null}
+        {tab.status === 'audio' ? <AudioLines size={12} /> : null}
+        {tab.status === 'unread' ? <i className="unread-dot" /> : null}
+      </button>
+      <IconButton
+        ref={menuTriggerRef}
+        label={`Tab actions for ${tab.title}`}
+        title="Tab actions"
+        size="sm"
+        className="tab-menu-trigger"
+        aria-expanded={menuOpen}
+        onClick={() => {
+          if (menuOpen) {
+            setMenuOpen(false);
+            setGroupEntryOpen(false);
+            return;
+          }
+          const rect = itemRef.current?.getBoundingClientRect();
+          if (rect) {
+            const height = tab.group ? 112 : 80;
+            const below = rect.bottom + height + 4 <= window.innerHeight;
+            setMenuStyle({
+              position: 'fixed',
+              top: below ? rect.bottom + 4 : Math.max(4, rect.top - height - 4),
+              right: Math.max(4, window.innerWidth - rect.right),
+            });
+          }
+          setMenuOpen(true);
+        }}
+      >
+        <Ellipsis size={14} />
+      </IconButton>
+      <IconButton label={`Close ${tab.title}`} title={`Close ${tab.title}`} size="sm" className="tab-close" onClick={onClose}>
+        <X size={13} />
+      </IconButton>
+      {menuOpen ? (
+        <Popover label={`Actions for ${tab.title}`} className="tab-context-menu" style={menuStyle}>
+          <MenuItem onSelect={() => { bridge.dispatch({ type: 'togglePinned', id: tab.id }); setMenuOpen(false); setGroupEntryOpen(false); }}>
+            {tab.pinned ? 'Unpin tab' : 'Pin tab'}
+          </MenuItem>
+          <MenuItem onSelect={() => setGroupEntryOpen((open) => !open)}>
+            {tab.group ? `Move from ${tab.group}…` : 'Add to group…'}
+          </MenuItem>
+          {groupEntryOpen ? (
+            <form className="group-entry" onSubmit={(event) => { event.preventDefault(); saveGroup(); }}>
+              <TextField
+                autoFocus
+                aria-label="Tab group name"
+                maxLength={32}
+                value={groupName}
+                onChange={(event) => setGroupName(event.target.value)}
+                placeholder="Group name"
+                containerClassName="group-entry-field"
+              />
+              <Button type="submit" variant="primary">Save</Button>
+            </form>
+          ) : null}
+          {tab.group ? (
+            <MenuItem onSelect={() => { bridge.dispatch({ type: 'setTabGroup', id: tab.id, name: null }); setMenuOpen(false); setGroupEntryOpen(false); }}>
+              Remove from group
+            </MenuItem>
+          ) : null}
+        </Popover>
+      ) : null}
+    </div>
+  );
 }
-function CommandPalette({ tabs, query, setQuery, onClose, onActivate, onNewTab }: { tabs: BrowserTab[]; query: string; setQuery: (v: string) => void; onClose: () => void; onActivate: (id: string) => void; onNewTab: () => void }) { return <div className="backdrop" onMouseDown={onClose}><section className="palette" onMouseDown={(event) => event.stopPropagation()}><div className="palette-search"><Search size={17} /><input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search commands and open tabs" /></div><div className="palette-group">Tabs</div>{tabs.map((tab) => <button className="palette-row" key={tab.id} onClick={() => onActivate(tab.id)}><Globe2 size={15} /><span>{tab.title}</span><small>{tab.host}</small><kbd>↵</kbd></button>)}<div className="palette-group">Actions</div><button className="palette-row" onClick={onNewTab}><Plus size={15} /><span>New tab</span><kbd>⌘T</kbd></button><button className="palette-row" onClick={onClose}><LayoutPanelLeft size={15} /><span>Toggle split view</span></button></section></div>; }
-function SettingsModal({ state, bridge, onClose }: { state: BrowserState; bridge: BrowserBridge; onClose: () => void }) { return <div className="backdrop" onMouseDown={onClose}><section className="settings-modal" onMouseDown={(event) => event.stopPropagation()}><div className="modal-heading"><div><span className="eyebrow">Lumen preferences</span><h2>Appearance & behavior</h2></div><button className="icon-button" onClick={onClose} aria-label="Close settings"><X size={17} /></button></div><div className="setting-row"><div><b>Theme</b><small>Applied to browser chrome immediately</small></div><div className="segmented">{(['dark', 'light', 'system'] as const).map((theme) => <button className={state.theme === theme ? 'selected' : ''} key={theme} onClick={() => bridge.dispatch({ type: 'setPreference', key: 'theme', value: theme })}>{theme[0].toUpperCase() + theme.slice(1)}</button>)}</div></div><div className="setting-row"><div><b>Layout</b><small>Choose how tabs and tools are arranged</small></div><div className="segmented">{(['vertical', 'compact'] as const).map((layout) => <button className={state.layout === layout ? 'selected' : ''} key={layout} onClick={() => bridge.dispatch({ type: 'setPreference', key: 'layout', value: layout })}>{layout}</button>)}</div></div><div className="setting-row"><div><b>Tracking protection</b><small>Engine-backed per-site policy</small></div><button className="setting-switch selected"><ShieldCheck size={14} /> Active · {state.engine.trackerCount ?? 'Unavailable'} blocked</button></div><div className="setting-row"><div><b>Memory saver</b><small>Automatic reclaim remains opt-in</small></div><span className="mono">Off by default</span></div></section></div>; }
-function DownloadsPill({ state }: { state: BrowserState }) { const download = state.downloads[0]; return <div className="downloads-pill"><div className="progress-ring" style={{ '--progress': `${(download.progress ?? 0) * 360}deg` } as CSSProperties}><Download size={14} /></div><div><b>{download.name}</b><small>{download.bytes} · {Math.round((download.progress ?? 0) * 100)}%</small></div><button className="icon-button" aria-label="Dismiss download"><X size={13} /></button></div>; }
+
+function CommandPalette({ tabs, query, setQuery, onClose, onActivate, onNewTab }: { tabs: BrowserTab[]; query: string; setQuery: (v: string) => void; onClose: () => void; onActivate: (id: string) => void; onNewTab: () => void }) {
+  return (
+    <Modal label="Command palette" onClose={onClose} className="ui-modal-palette palette">
+      <TextField
+        containerClassName="palette-search"
+        leading={<Search size={17} />}
+        autoFocus
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+        placeholder="Search commands and open tabs"
+        aria-label="Search commands and open tabs"
+      />
+      <MenuLabel>Tabs</MenuLabel>
+      {tabs.map((tab) => (
+        <ListRow key={tab.id} icon={<Globe2 size={15} />} title={tab.title} meta={tab.host} trailing={<kbd className="ui-kbd">↵</kbd>} onClick={() => onActivate(tab.id)} />
+      ))}
+      <MenuLabel>Actions</MenuLabel>
+      <ListRow icon={<Plus size={15} />} title="New tab" trailing={<kbd className="ui-kbd">Ctrl T</kbd>} onClick={onNewTab} />
+      <ListRow icon={<LayoutPanelLeft size={15} />} title="Toggle split view" onClick={onClose} />
+    </Modal>
+  );
+}
+
+function SettingsModal({ state, bridge, onClose }: { state: BrowserState; bridge: BrowserBridge; onClose: () => void }) {
+  return (
+    <Modal label="Appearance and behavior settings" onClose={onClose} width={680}>
+      <div className="ui-modal__header">
+        <div>
+          <span className="ui-modal__eyebrow">Lumen preferences</span>
+          <h2 className="ui-modal__title">Appearance &amp; behavior</h2>
+        </div>
+        <IconButton label="Close settings" onClick={onClose}>
+          <X size={17} />
+        </IconButton>
+      </div>
+      <SettingsRow label="Theme" description="Applied to browser chrome immediately.">
+        <SegmentedControl
+          label="Theme"
+          value={state.theme}
+          options={themeOptions}
+          onChange={(value) => bridge.dispatch({ type: 'setPreference', key: 'theme', value })}
+        />
+      </SettingsRow>
+      <SettingsRow label="Layout" description="Choose how tabs and tools are arranged.">
+        <SegmentedControl
+          label="Layout"
+          value={state.layout}
+          options={layoutOptions}
+          onChange={(value) => bridge.dispatch({ type: 'setPreference', key: 'layout', value })}
+        />
+      </SettingsRow>
+      <SettingsRow label="Density" description="Compact rows leave more room for the page.">
+        <SegmentedControl
+          label="Density"
+          value={state.density}
+          options={densityOptions}
+          onChange={(value) => bridge.dispatch({ type: 'setPreference', key: 'density', value })}
+        />
+      </SettingsRow>
+      <SettingsRow label="Tracking protection" description="Engine-backed per-site policy.">
+        <span className="settings-value"><ShieldCheck size={14} /> Active · {state.engine.trackerCount ?? 'Unavailable'} blocked</span>
+      </SettingsRow>
+      <SettingsRow label="Memory saver" description="Automatic reclaim remains opt-in.">
+        <span className="mono">Off by default</span>
+      </SettingsRow>
+    </Modal>
+  );
+}
+
+function DownloadsPill({ state }: { state: BrowserState }) {
+  const download = state.downloads[0];
+  return (
+    <div className="downloads-pill">
+      <div className="progress-ring" style={{ '--progress': `${(download.progress ?? 0) * 360}deg` } as CSSProperties}>
+        <Download size={14} />
+      </div>
+      <div>
+        <b>{download.name}</b>
+        <small>{download.bytes} · {Math.round((download.progress ?? 0) * 100)}%</small>
+      </div>
+      <IconButton label="Dismiss download" size="sm">
+        <X size={13} />
+      </IconButton>
+    </div>
+  );
+}
