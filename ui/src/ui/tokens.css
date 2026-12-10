@@ -224,7 +224,6 @@ body,
 
 body {
   color: var(--text-primary);
-  background: var(--bg-shell);
   font-family: var(--font-sans);
   font-size: var(--text-md);
   line-height: var(--leading-body);

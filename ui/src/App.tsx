@@ -10,6 +10,7 @@ import {
   Globe,
   LayoutPanelLeft,
   Lock,
+  Minus,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
@@ -18,6 +19,7 @@ import {
   Settings,
   ShieldCheck,
   Sparkles,
+  Square,
   X,
 } from 'lucide-react';
 import type { BrowserBridge, BrowserState, BrowserTab } from './types';
@@ -72,6 +74,17 @@ const sideOptions = [
 
 function shellClasses(state: BrowserState, base: string) {
   return `${base} theme-${state.theme} density-${state.density} text-size-${state.textSize ?? 'default'}${state.minimalChrome ? ' minimal-chrome' : ''}`;
+}
+
+function shellStyle(state: BrowserState): CSSProperties {
+  const radius = state.cornerRadius ?? 10;
+  return {
+    ...accentStyle(state.accent),
+    '--corner-tl': `${(state.cornerTopLeft ?? true) ? radius : 0}px`,
+    '--corner-tr': `${(state.cornerTopRight ?? true) ? radius : 0}px`,
+    '--corner-bl': `${(state.cornerBottomLeft ?? false) ? radius : 0}px`,
+    '--corner-br': `${(state.cornerBottomRight ?? false) ? radius : 0}px`,
+  } as CSSProperties;
 }
 
 export function BrowserShell({ bridge }: { bridge: BrowserBridge }) {
@@ -130,7 +143,7 @@ export function BrowserShell({ bridge }: { bridge: BrowserBridge }) {
   return (
     <div
       className={shellClasses(state, `browser-shell layout-${state.layout} sidebar-${state.sidebarSide}`)}
-      style={accentStyle(state.accent)}
+      style={shellStyle(state)}
     >
       <aside className={`sidebar ${state.sidebarCollapsed ? 'collapsed' : ''}`}>
         <div className="brand">
@@ -275,10 +288,12 @@ export function BrowserShell({ bridge }: { bridge: BrowserBridge }) {
 function SidebarChrome({ state, bridge }: { state: BrowserState; bridge: BrowserBridge }) {
   const tabs = state.tabs.filter((tab) => tab.workspaceId === state.activeWorkspaceId);
   const [collapsedGroups, setCollapsedGroups] = useState<string[]>([]);
-  const rail = state.sidebarCollapsed && !state.minimalChrome;
+  const isCollapsedMode = state.sidebarCollapsed || state.layout === 'compact';
+  const rail = isCollapsedMode && !state.minimalChrome && !state.sidebarRevealed;
+  const topFlush = !!state.minimalChrome && !state.toolbarRevealed;
   const shellClass = shellClasses(
     state,
-    `native-sidebar${state.transparency ? ' translucent' : ''}${state.sidebarSide === 'right' ? ' sidebar-right' : ''}${rail ? ' sidebar-collapsed' : ''}`,
+    `native-sidebar${state.transparency ? ' translucent' : ''}${state.sidebarSide === 'right' ? ' sidebar-right' : ''}${rail ? ' sidebar-collapsed' : ''}${topFlush ? ' top-flush' : ''}`,
   );
   const workspace = state.workspaces.find((item) => item.id === state.activeWorkspaceId)?.name ?? 'Research';
   const renderTab = (tab: BrowserTab) => (
@@ -296,7 +311,7 @@ function SidebarChrome({ state, bridge }: { state: BrowserState; bridge: Browser
   return (
     <div
       className={shellClass}
-      style={accentStyle(state.accent)}
+      style={shellStyle(state)}
       onPointerEnter={() => bridge.dispatch({ type: 'setChromeHover', area: 'sidebar', hovered: true })}
       onPointerLeave={() => bridge.dispatch({ type: 'setChromeHover', area: 'sidebar', hovered: false })}
     >
@@ -306,11 +321,20 @@ function SidebarChrome({ state, bridge }: { state: BrowserState; bridge: Browser
           <Icon as={Plus} size="sm" />
         </IconButton>
         <IconButton
-          label={state.sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          label={isCollapsedMode ? 'Expand sidebar' : 'Collapse sidebar'}
           variant="toolbar"
-          onClick={() => bridge.dispatch({ type: 'setPreference', key: 'sidebarCollapsed', value: !state.sidebarCollapsed })}
+          onClick={() => {
+            if (isCollapsedMode) {
+              if (state.layout === 'compact') {
+                bridge.dispatch({ type: 'setPreference', key: 'layout', value: 'vertical' });
+              }
+              bridge.dispatch({ type: 'setPreference', key: 'sidebarCollapsed', value: false });
+            } else {
+              bridge.dispatch({ type: 'setPreference', key: 'sidebarCollapsed', value: true });
+            }
+          }}
         >
-          {state.sidebarCollapsed ? <Icon as={PanelLeftOpen} size="sm" /> : <Icon as={PanelLeftClose} size="sm" />}
+          {isCollapsedMode ? <Icon as={PanelLeftOpen} size="sm" /> : <Icon as={PanelLeftClose} size="sm" />}
         </IconButton>
       </div>
       <div className="tab-list">
@@ -366,10 +390,15 @@ function SettingsChrome({ state, bridge }: { state: BrowserState; bridge: Browse
     set('sidebarWidth', 240);
     set('addressHover', false);
     set('minimalChrome', false);
+    set('cornerRadius', 10);
+    set('cornerTopLeft', true);
+    set('cornerTopRight', true);
+    set('cornerBottomLeft', false);
+    set('cornerBottomRight', false);
     set('transparency', false);
   };
   return (
-    <div className={shellClasses(state, 'settings-page')} style={accentStyle(state.accent)}>
+    <div className={shellClasses(state, `settings-page${state.minimalChrome ? ' top-flush' : ''}`)} style={shellStyle(state)}>
       <div className="settings-content">
         <div className="settings-page-heading">
           <IconButton label="Close Settings" onClick={() => bridge.dispatch({ type: 'closeSettings' })}>
@@ -404,11 +433,34 @@ function SettingsChrome({ state, bridge }: { state: BrowserState; bridge: Browse
           <SettingsRow label="Translucent browser chrome" description="Background blur remains compositor-managed.">
             <Switch checked={!!state.transparency} onChange={(value) => set('transparency', value)} label="Translucent browser chrome" />
           </SettingsRow>
+          <SettingsRow label="Corner radius" description="Controls how rounded the selected browser corners appear.">
+            <Slider label="Corner radius" min={0} max={24} step={1} value={state.cornerRadius ?? 10} onChange={(value) => set('cornerRadius', value)} format={(value) => `${value}px`} />
+          </SettingsRow>
+          <SettingsRow label="Rounded corners" description="Choose which outer window corners to round.">
+            <div className="corner-grid" role="group" aria-label="Rounded corners">
+              {[
+                { key: 'cornerTopLeft', label: 'Top left', checked: state.cornerTopLeft ?? true },
+                { key: 'cornerTopRight', label: 'Top right', checked: state.cornerTopRight ?? true },
+                { key: 'cornerBottomLeft', label: 'Bottom left', checked: state.cornerBottomLeft ?? false },
+                { key: 'cornerBottomRight', label: 'Bottom right', checked: state.cornerBottomRight ?? false },
+              ].map((corner) => (
+                <button
+                  key={corner.key}
+                  type="button"
+                  className={`corner-toggle${corner.checked ? ' active' : ''}`}
+                  aria-pressed={corner.checked}
+                  onClick={() => set(corner.key, !corner.checked)}
+                >
+                  {corner.label}
+                </button>
+              ))}
+            </div>
+          </SettingsRow>
         </section>
 
         <section className="settings-section">
           <h2>Tabs</h2>
-          <SettingsRow label="Tab layout" description="Sidebar shows full titles; compact keeps the toolbar only.">
+          <SettingsRow label="Tab layout" description="Sidebar shows full titles; compact collapses the sidebar to icons.">
             <SegmentedControl label="Tab layout" value={state.layout} options={layoutOptions} onChange={(value) => set('layout', value)} />
           </SettingsRow>
           <SettingsRow label="Sidebar position">
@@ -418,17 +470,14 @@ function SettingsChrome({ state, bridge }: { state: BrowserState; bridge: Browse
 
         <section className="settings-section">
           <h2>Sidebar</h2>
-          <SettingsRow label="Minimal chrome" description="Hides the sidebar and address bar. Hover the window edge or the top strip to reveal them.">
-            <Switch checked={!!state.minimalChrome} onChange={(value) => set('minimalChrome', value)} label="Minimal chrome" />
+          <SettingsRow label="Minimal Lumen" description="Hides the sidebar and address bar. Hover the window edge to reveal them.">
+            <Switch checked={!!state.minimalChrome} onChange={(value) => set('minimalChrome', value)} label="Minimal Lumen" />
           </SettingsRow>
           <SettingsRow label="Sidebar width" description="Width of the expanded sidebar.">
             <Slider label="Sidebar width" min={180} max={360} step={10} value={state.sidebarWidth ?? 240} onChange={(value) => set('sidebarWidth', value)} format={(value) => `${value}px`} />
           </SettingsRow>
           <SettingsRow label="Expand collapsed sidebar on hover" description="Reveals the sidebar temporarily while the rail is collapsed.">
             <Switch checked={!!state.sidebarHover} onChange={(value) => set('sidebarHover', value)} label="Expand collapsed sidebar on hover" />
-          </SettingsRow>
-          <SettingsRow label="Hide address bar until hover" description="Auto-hidden toolbar returns on pointer hover, keyboard focus or an open popover.">
-            <Switch checked={!!state.addressHover} onChange={(value) => set('addressHover', value)} label="Hide address bar until hover" />
           </SettingsRow>
         </section>
 
@@ -502,12 +551,18 @@ function ToolbarChrome({ state, bridge }: { state: BrowserState; bridge: Browser
   }, [active.url]);
   const classes = shellClasses(
     state,
-    `native-toolbar${state.addressHover || state.minimalChrome ? ' address-auto-hide' : ''}${state.transparency ? ' translucent' : ''}${revealed ? ' revealed' : ''}`,
+    `native-toolbar${state.minimalChrome ? ' address-auto-hide' : ''}${state.transparency ? ' translucent' : ''}${revealed || state.toolbarRevealed ? ' revealed' : ''}`,
   );
   return (
     <div
       className={classes}
-      style={accentStyle(state.accent)}
+      style={shellStyle(state)}
+      onPointerDown={(event) => {
+        if (event.button !== 0) return;
+        const target = event.target as HTMLElement | null;
+        if (target?.closest('button, input, a, [role="button"]')) return;
+        bridge.dispatch({ type: 'windowDrag' });
+      }}
       onPointerEnter={() => {
         setRevealed(true);
         bridge.dispatch({ type: 'setChromeHover', area: 'toolbar', hovered: true });
@@ -517,19 +572,32 @@ function ToolbarChrome({ state, bridge }: { state: BrowserState; bridge: Browser
         bridge.dispatch({ type: 'setChromeHover', area: 'toolbar', hovered: false });
       }}
     >
-      <IconButton label="Back" variant="toolbar" disabled={!state.canBack} onClick={() => bridge.dispatch({ type: 'back', id: active.id })}>
-        <Icon as={ChevronLeft} />
-      </IconButton>
-      <IconButton label="Forward" variant="toolbar" disabled={!state.canForward} onClick={() => bridge.dispatch({ type: 'forward', id: active.id })}>
-        <Icon as={ChevronRight} />
-      </IconButton>
-      <IconButton
-        label={state.isLoading ? 'Stop' : 'Reload'}
-        variant="toolbar"
-        onClick={() => bridge.dispatch({ type: state.isLoading ? 'stop' : 'reload', id: active.id } as never)}
-      >
-        {state.isLoading ? <Icon as={X} /> : <Icon as={RotateCw} />}
-      </IconButton>
+      <div className="window-controls-box" role="group" aria-label="Window controls">
+        <IconButton label="Close window" variant="toolbar" className="window-control-button" onClick={() => bridge.dispatch({ type: 'windowClose' })}>
+          <Icon as={X} size="sm" />
+        </IconButton>
+        <IconButton label="Minimize" variant="toolbar" className="window-control-button" onClick={() => bridge.dispatch({ type: 'windowMinimize' })}>
+          <Icon as={Minus} size="sm" />
+        </IconButton>
+        <IconButton label="Maximize or restore" variant="toolbar" className="window-control-button" onClick={() => bridge.dispatch({ type: 'windowMaximize' })}>
+          <Icon as={Square} size="xs" />
+        </IconButton>
+      </div>
+      <div className="toolbar-nav" role="group" aria-label="Navigation">
+        <IconButton label="Back" variant="toolbar" disabled={!state.canBack} onClick={() => bridge.dispatch({ type: 'back', id: active.id })}>
+          <Icon as={ChevronLeft} />
+        </IconButton>
+        <IconButton label="Forward" variant="toolbar" disabled={!state.canForward} onClick={() => bridge.dispatch({ type: 'forward', id: active.id })}>
+          <Icon as={ChevronRight} />
+        </IconButton>
+        <IconButton
+          label={state.isLoading ? 'Stop' : 'Reload'}
+          variant="toolbar"
+          onClick={() => bridge.dispatch({ type: state.isLoading ? 'stop' : 'reload', id: active.id } as never)}
+        >
+          {state.isLoading ? <Icon as={X} /> : <Icon as={RotateCw} />}
+        </IconButton>
+      </div>
       <form
         className="toolbar-address"
         onSubmit={(event) => {

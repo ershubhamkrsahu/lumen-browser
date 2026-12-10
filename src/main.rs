@@ -67,8 +67,15 @@ struct Browser {
     chrome_popup_open: bool,
     sidebar_hovered: bool,
     toolbar_hovered: bool,
+    sidebar_revealed: bool,
+    toolbar_revealed: bool,
+    last_toolbar_press: (i32, i32, u32),
+    gtk_window: Option<gtk::Window>,
     main_menu: Option<gtk::Popover>,
-    native_controls: Option<gtk::Box>,
+    toolbar_host: Option<gtk::Box>,
+    sidebar_host: Option<gtk::Box>,
+    top_sensor: Option<gtk::EventBox>,
+    side_sensor: Option<gtk::EventBox>,
     find_ui: Option<FindUi>,
     find_connected: std::collections::HashSet<u64>,
     tab_search_ui: Option<TabSearchUi>,
@@ -165,10 +172,6 @@ fn apply_native_widget_theme<W: IsA<gtk::Widget>>(widget: &W, preferences: &Pref
     }
 }
 
-fn apply_native_controls_theme(controls: &gtk::Box, preferences: &Preferences) {
-    apply_native_widget_theme(controls, preferences);
-}
-
 fn toolbar_height(preferences: &Preferences) -> i32 {
     if preferences.text_size == "large" {
         46
@@ -200,20 +203,7 @@ fn install_chrome_css() {
     let provider = gtk::CssProvider::new();
     let css = r#"
         window.lumen-native-window { background-color: transparent; }
-        .lumen-window-controls { padding: 0 6px; border-top-left-radius: 10px; }
-        .lumen-window-controls button { min-width: 26px; min-height: 26px; padding: 0; background: transparent; border: none; border-radius: 6px; box-shadow: none; }
-        .lumen-window-controls.lumen-system-dark button:hover, .lumen-window-controls.lumen-dark button:hover { background-color: rgba(255, 255, 255, 0.10); }
-        .lumen-window-controls.lumen-system-dark button:active, .lumen-window-controls.lumen-dark button:active { background-color: rgba(255, 255, 255, 0.16); }
-        .lumen-window-controls.lumen-system-light button:hover, .lumen-window-controls.lumen-light button:hover { background-color: rgba(0, 0, 0, 0.07); }
-        .lumen-window-controls.lumen-system-light button:active, .lumen-window-controls.lumen-light button:active { background-color: rgba(0, 0, 0, 0.12); }
-        .lumen-window-controls.lumen-system-dark { background-color: #0C0D0F; color: #8B929E; border-bottom: 1px solid rgba(255, 255, 255, 0.08); }
-        .lumen-window-controls.lumen-system-light { background-color: #F4F5F7; color: #5C6470; border-bottom: 1px solid rgba(0, 0, 0, 0.09); }
-        .lumen-window-controls.lumen-light { background-color: #F4F5F7; color: #5C6470; border-bottom: 1px solid rgba(0, 0, 0, 0.09); }
-        .lumen-window-controls.lumen-dark { background-color: #0C0D0F; color: #8B929E; border-bottom: 1px solid rgba(255, 255, 255, 0.08); }
-        .lumen-window-controls.lumen-system-light button { color: #5C6470; }
-        .lumen-window-controls.lumen-system-dark button { color: #8B929E; }
-        .lumen-window-controls.lumen-light button { color: #5C6470; }
-        .lumen-window-controls.lumen-dark button { color: #8B929E; }
+        #lumen-top-sensor, #lumen-side-sensor { background-color: transparent; background-image: none; border: none; box-shadow: none; }
         .lumen-translucent { background-color: alpha(@theme_bg_color, 0.86); background-image: none; }
         popover.lumen-main-menu { padding: 5px; border-radius: 10px; }
         popover.lumen-main-menu button { min-height: 28px; padding: 4px 10px; margin: 0; background: transparent; background-image: none; border: none; border-radius: 6px; box-shadow: none; }
@@ -361,8 +351,15 @@ fn main() -> wry::Result<()> {
         chrome_popup_open: false,
         sidebar_hovered: false,
         toolbar_hovered: false,
+        sidebar_revealed: false,
+        toolbar_revealed: false,
+        last_toolbar_press: (0, 0, 0),
+        gtk_window: Some(window.gtk_window().clone().upcast()),
         main_menu: None,
-        native_controls: None,
+        toolbar_host: None,
+        sidebar_host: None,
+        top_sensor: None,
+        side_sensor: None,
         find_ui: None,
         find_connected: std::collections::HashSet::new(),
         tab_search_ui: None,
@@ -420,7 +417,18 @@ fn main() -> wry::Result<()> {
                 .unwrap_or_default();
             if state.contains(gtk::gdk::ModifierType::CONTROL_MASK) && key == "l" {
                 eprintln!("REACT_SHORTCUT ctrl+l");
-                browser_for_shortcuts.borrow_mut().chrome_focused = true;
+                {
+                    let mut app = browser_for_shortcuts.borrow_mut();
+                    app.chrome_focused = true;
+                    app.toolbar_revealed = true;
+                    if let Some(host) = app.toolbar_host.as_ref() {
+                        host.show_all();
+                    }
+                    if let Some(sensor) = app.top_sensor.as_ref() {
+                        sensor.hide();
+                    }
+                }
+                broadcast_shell_state(&browser_for_shortcuts, &chrome.views);
                 if let Some(toolbar) = chrome.views.borrow().first() {
                     let _ = toolbar.focus();
                     // The native shortcut can arrive before React has mounted its
@@ -458,6 +466,39 @@ fn main() -> wry::Result<()> {
     }
     if let Some(find) = browser.borrow().find_ui.as_ref() {
         find.host.hide();
+    }
+    {
+        let app = browser.borrow();
+        let minimal = app.preferences.minimal_chrome;
+        let auto_toolbar = minimal;
+        if let Some(host) = app.toolbar_host.as_ref() {
+            if auto_toolbar {
+                host.hide();
+            } else {
+                host.show_all();
+            }
+        }
+        if let Some(sensor) = app.top_sensor.as_ref() {
+            if auto_toolbar {
+                sensor.show();
+            } else {
+                sensor.hide();
+            }
+        }
+        if let Some(host) = app.sidebar_host.as_ref() {
+            if minimal {
+                host.hide();
+            } else {
+                host.show_all();
+            }
+        }
+        if let Some(sensor) = app.side_sensor.as_ref() {
+            if minimal {
+                sensor.show();
+            } else {
+                sensor.hide();
+            }
+        }
     }
     if std::env::var("LUMEN_ACCEPTANCE").as_deref() == Ok("live-state") {
         start_live_state_acceptance(Rc::clone(&browser));
@@ -2332,85 +2373,35 @@ fn install_react_chrome(
         }
         gtk::glib::Propagation::Proceed
     });
-    let toolbar_host = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    toolbar_host.set_widget_name("lumen-toolbar-host");
-    toolbar_host.set_size_request(
+    let root_overlay = gtk::Overlay::new();
+    root_overlay.set_vexpand(true);
+    root_overlay.set_hexpand(true);
+    let docked_vbox = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    docked_vbox.set_vexpand(true);
+    docked_vbox.set_hexpand(true);
+    let initial_prefs = browser.borrow().preferences.clone();
+    let initial_auto_toolbar = initial_prefs.minimal_chrome;
+    let toolbar_spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    toolbar_spacer.set_hexpand(true);
+    toolbar_spacer.set_size_request(
         -1,
-        if browser.borrow().preferences.address_hover || browser.borrow().preferences.minimal_chrome
-        {
-            8
+        if initial_auto_toolbar {
+            0
         } else {
-            toolbar_height(&browser.borrow().preferences)
+            toolbar_height(&initial_prefs)
         },
     );
-    toolbar_host.set_hexpand(true);
-    browser.borrow_mut().tab_search_anchor = Some(toolbar_host.clone().upcast());
-    let window_controls = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-    window_controls.set_widget_name("lumen-window-controls");
-    window_controls
-        .style_context()
-        .add_class("lumen-window-controls");
-    window_controls.set_size_request(116, -1);
-    let window = root
-        .toplevel()
-        .and_then(|w| w.downcast::<gtk::Window>().ok());
-    for (icon, tip, action) in [
-        ("window-close-symbolic", "Close window", 0),
-        ("window-minimize-symbolic", "Minimize", 1),
-        ("window-maximize-symbolic", "Maximize or restore", 2),
-    ] {
-        let button = icon_button(icon, tip);
-        button.set_relief(gtk::ReliefStyle::None);
-        button.set_valign(gtk::Align::Center);
-        let win = window.clone();
-        button.connect_clicked(move |_| {
-            if let Some(win) = &win {
-                match action {
-                    0 => win.close(),
-                    1 => win.iconify(),
-                    _ => {
-                        if win.is_maximized() {
-                            win.unmaximize()
-                        } else {
-                            win.maximize()
-                        }
-                    }
-                }
-            }
-        });
-        window_controls.pack_start(&button, false, false, 0);
-    }
-    browser.borrow_mut().native_controls = Some(window_controls.clone());
-    apply_native_controls_theme(&window_controls, &browser.borrow().preferences);
-    let drag_handle = gtk::EventBox::new();
-    drag_handle.set_tooltip_text(Some("Drag here to move the window"));
-    drag_handle.set_size_request(14, -1);
-    drag_handle.set_visible_window(false);
-    drag_handle.add_events(gtk::gdk::EventMask::BUTTON_PRESS_MASK);
-    if let Some(window) = window {
-        drag_handle.connect_button_press_event(move |_, event| {
-            if event.button() == 1 {
-                window.begin_move_drag(
-                    1,
-                    event.root().0 as i32,
-                    event.root().1 as i32,
-                    event.time(),
-                );
-                return gtk::glib::Propagation::Stop;
-            }
-            gtk::glib::Propagation::Proceed
-        });
-    }
-    window_controls.pack_start(&drag_handle, false, false, 0);
-    toolbar_host.pack_start(&window_controls, false, false, 0);
-    let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    let sidebar_host = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    sidebar_host.set_widget_name("lumen-sidebar-host");
-    sidebar_host.set_vexpand(true);
-    let initial_prefs = browser.borrow().preferences.clone();
-    sidebar_host.set_size_request(
+    let body_overlay = gtk::Overlay::new();
+    body_overlay.set_vexpand(true);
+    body_overlay.set_hexpand(true);
+    let docked_hbox = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    docked_hbox.set_vexpand(true);
+    docked_hbox.set_hexpand(true);
+    let sidebar_spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    sidebar_spacer.set_vexpand(true);
+    sidebar_spacer.set_size_request(
         if initial_prefs.minimal_chrome {
-            8
+            0
         } else if initial_prefs.sidebar_collapsed || initial_prefs.layout == "compact" {
             52
         } else {
@@ -2418,63 +2409,312 @@ fn install_react_chrome(
         },
         -1,
     );
-    if browser.borrow().preferences.sidebar_side == "right" {
-        body.pack_start(&content_overlay, true, true, 0);
-        body.pack_start(&sidebar_host, false, true, 0);
+    if initial_prefs.sidebar_side == "right" {
+        docked_hbox.pack_start(&content_overlay, true, true, 0);
+        docked_hbox.pack_start(&sidebar_spacer, false, true, 0);
     } else {
-        body.pack_start(&sidebar_host, false, true, 0);
-        body.pack_start(&content_overlay, true, true, 0);
+        docked_hbox.pack_start(&sidebar_spacer, false, true, 0);
+        docked_hbox.pack_start(&content_overlay, true, true, 0);
     }
-    root.pack_start(&toolbar_host, false, false, 0);
-    root.pack_start(&body, true, true, 0);
+    body_overlay.add(&docked_hbox);
+
+    let side_sensor = gtk::EventBox::new();
+    side_sensor.set_widget_name("lumen-side-sensor");
+    side_sensor.set_visible_window(false);
+    side_sensor.set_size_request(6, -1);
+    side_sensor.set_valign(gtk::Align::Fill);
+    side_sensor.set_halign(if initial_prefs.sidebar_side == "right" {
+        gtk::Align::End
+    } else {
+        gtk::Align::Start
+    });
+    side_sensor
+        .add_events(gtk::gdk::EventMask::ENTER_NOTIFY_MASK | gtk::gdk::EventMask::LEAVE_NOTIFY_MASK);
+
+    let sidebar_host = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    sidebar_host.set_widget_name("lumen-sidebar-host");
+    sidebar_host.set_vexpand(true);
+    sidebar_host.set_hexpand(false);
+    sidebar_host.set_valign(gtk::Align::Fill);
+    sidebar_host.set_halign(if initial_prefs.sidebar_side == "right" {
+        gtk::Align::End
+    } else {
+        gtk::Align::Start
+    });
+    sidebar_host.set_size_request(
+        if initial_prefs.minimal_chrome || (!initial_prefs.sidebar_collapsed && initial_prefs.layout != "compact") {
+            initial_prefs.sidebar_width as i32
+        } else {
+            52
+        },
+        -1,
+    );
+    body_overlay.add_overlay(&side_sensor);
+    body_overlay.add_overlay(&sidebar_host);
+
+    docked_vbox.pack_start(&toolbar_spacer, false, false, 0);
+    docked_vbox.pack_start(&body_overlay, true, true, 0);
+    root_overlay.add(&docked_vbox);
+
+    let top_sensor = gtk::EventBox::new();
+    top_sensor.set_widget_name("lumen-top-sensor");
+    top_sensor.set_visible_window(false);
+    top_sensor.set_size_request(-1, 6);
+    top_sensor.set_valign(gtk::Align::Start);
+    top_sensor.set_halign(gtk::Align::Fill);
+    top_sensor
+        .add_events(gtk::gdk::EventMask::ENTER_NOTIFY_MASK | gtk::gdk::EventMask::LEAVE_NOTIFY_MASK);
+
+    let toolbar_host = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    toolbar_host.set_widget_name("lumen-toolbar-host");
+    toolbar_host.set_size_request(-1, toolbar_height(&initial_prefs));
+    toolbar_host.set_hexpand(true);
+    toolbar_host.set_vexpand(false);
+    toolbar_host.set_valign(gtk::Align::Start);
+    toolbar_host.set_halign(gtk::Align::Fill);
+
+    root_overlay.add_overlay(&top_sensor);
+    root_overlay.add_overlay(&toolbar_host);
+    {
+        let tb_ref = toolbar_host.clone();
+        let ts_ref = top_sensor.clone();
+        let app_weak = Rc::downgrade(browser);
+        root_overlay.connect_get_child_position(move |ov, widget| {
+            let w = ov.allocated_width().max(1);
+            if widget == ts_ref.upcast_ref::<gtk::Widget>() {
+                return Some(gtk::Rectangle::new(0, 0, w, 6));
+            }
+            if widget == tb_ref.upcast_ref::<gtk::Widget>() {
+                let h = app_weak
+                    .upgrade()
+                    .map(|app| toolbar_height(&app.borrow().preferences))
+                    .unwrap_or_else(|| widget.height_request().max(38));
+                return Some(gtk::Rectangle::new(0, 0, w, h));
+            }
+            None
+        });
+    }
+    let sb_top_offset = Rc::new(std::cell::Cell::new(0_i32));
+    {
+        let sb_ref = sidebar_host.clone();
+        let ss_ref = side_sensor.clone();
+        let sb_top = sb_top_offset.clone();
+        let app_weak = Rc::downgrade(browser);
+        body_overlay.connect_get_child_position(move |ov, widget| {
+            let ow = ov.allocated_width().max(1);
+            let oh = ov.allocated_height().max(1);
+            let right = app_weak
+                .upgrade()
+                .is_some_and(|app| app.borrow().preferences.sidebar_side == "right");
+            if widget == ss_ref.upcast_ref::<gtk::Widget>() {
+                let x = if right { (ow - 6).max(0) } else { 0 };
+                return Some(gtk::Rectangle::new(x, 0, 6, oh));
+            }
+            if widget == sb_ref.upcast_ref::<gtk::Widget>() {
+                let top = sb_top.get();
+                let sw = sb_ref.width_request().max(52).min(ow);
+                let x = if right { (ow - sw).max(0) } else { 0 };
+                return Some(gtk::Rectangle::new(x, top, sw, (oh - top).max(1)));
+            }
+            None
+        });
+    }
+    root.pack_start(&root_overlay, true, true, 0);
+
+    {
+        let mut app = browser.borrow_mut();
+        app.tab_search_anchor = Some(content_overlay.clone().upcast());
+        app.toolbar_host = Some(toolbar_host.clone());
+        app.sidebar_host = Some(sidebar_host.clone());
+        app.top_sensor = Some(top_sensor.clone());
+        app.side_sensor = Some(side_sensor.clone());
+    }
+
     let shell_views = Rc::new(RefCell::new(Vec::<WebView>::new()));
     let toolbar = build_shell_view(browser, &toolbar_host, "toolbar", Rc::clone(&shell_views));
     let toolbar_webview = toolbar.webview().clone();
+    toolbar_webview.set_vexpand(false);
+    toolbar_webview.set_valign(gtk::Align::Start);
+    toolbar_webview.set_size_request(-1, toolbar_height(&initial_prefs));
     trace_shell_pointer(&toolbar);
     let sidebar = build_shell_view(browser, &sidebar_host, "sidebar", Rc::clone(&shell_views));
+    let sidebar_webview = sidebar.webview().clone();
+    sidebar_webview.set_hexpand(false);
     trace_shell_pointer(&sidebar);
-    let hover_target = Rc::new(std::cell::Cell::new(false));
-    let target = hover_target.clone();
-    sidebar.webview().connect_enter_notify_event(move |_, _| {
-        target.set(true);
-        gtk::glib::Propagation::Proceed
-    });
-    let target = hover_target.clone();
-    sidebar.webview().connect_leave_notify_event(move |_, _| {
-        target.set(false);
-        gtk::glib::Propagation::Proceed
-    });
-    let weak_browser = Rc::downgrade(browser);
-    let host = sidebar_host.downgrade();
-    gtk::glib::timeout_add_local(Duration::from_millis(16), move || {
-        let (Some(app), Some(host)) = (weak_browser.upgrade(), host.upgrade()) else {
-            return gtk::glib::ControlFlow::Break;
-        };
-        let app = app.borrow();
-        let minimal = app.preferences.minimal_chrome;
-        let expanded =
-            (!minimal && !app.preferences.sidebar_collapsed && app.preferences.layout != "compact")
-                || ((minimal || app.preferences.sidebar_hover)
-                    && (hover_target.get() || app.sidebar_hovered));
-        let target = if expanded {
-            app.preferences.sidebar_width as i32
-        } else if minimal {
-            8
-        } else {
-            52
-        };
-        let current = host.width_request();
-        if current != target {
-            let animated = gtk::Settings::default().is_some_and(|s| s.is_gtk_enable_animations());
-            let next = if animated && (target - current).abs() > 2 {
-                current + ((target - current) as f64 * 0.25).round() as i32
-            } else {
-                target
-            };
-            host.set_size_request(next, -1);
-        }
-        gtk::glib::ControlFlow::Continue
-    });
+
+    let side_gtk_hovered = Rc::new(std::cell::Cell::new(false));
+    let side_hold_until = Rc::new(std::cell::Cell::new(None::<std::time::Instant>));
+    let top_gtk_hovered = Rc::new(std::cell::Cell::new(false));
+    let top_hold_until = Rc::new(std::cell::Cell::new(None::<std::time::Instant>));
+    let win_pointer_inside = Rc::new(std::cell::Cell::new(false));
+    let last_dev_pos = Rc::new(std::cell::Cell::new((0_i32, 0_i32)));
+
+    if let Some(gtk_win) = browser.borrow().gtk_window.as_ref() {
+        gtk_win.add_events(
+            gtk::gdk::EventMask::ENTER_NOTIFY_MASK
+                | gtk::gdk::EventMask::LEAVE_NOTIFY_MASK
+                | gtk::gdk::EventMask::POINTER_MOTION_MASK,
+        );
+        let inside = win_pointer_inside.clone();
+        gtk_win.connect_enter_notify_event(move |_, _| {
+            inside.set(true);
+            gtk::glib::Propagation::Proceed
+        });
+        let inside = win_pointer_inside.clone();
+        gtk_win.connect_motion_notify_event(move |_, _| {
+            inside.set(true);
+            gtk::glib::Propagation::Proceed
+        });
+        let inside = win_pointer_inside.clone();
+        let top_h = top_gtk_hovered.clone();
+        let side_h = side_gtk_hovered.clone();
+        let top_hold = top_hold_until.clone();
+        let side_hold = side_hold_until.clone();
+        gtk_win.connect_leave_notify_event(move |_, event| {
+            let now = std::time::Instant::now();
+            let holding = top_hold.get().is_some_and(|u| now < u)
+                || side_hold.get().is_some_and(|u| now < u);
+            if event.detail() == gtk::gdk::NotifyType::Nonlinear
+                && event.mode() == gtk::gdk::CrossingMode::Normal
+                && !top_h.get()
+                && !side_h.get()
+                && !holding
+            {
+                inside.set(false);
+            }
+            gtk::glib::Propagation::Proceed
+        });
+    }
+
+    {
+        let hover = side_gtk_hovered.clone();
+        let inside = win_pointer_inside.clone();
+        sidebar.webview().connect_enter_notify_event(move |_, _| {
+            hover.set(true);
+            inside.set(true);
+            gtk::glib::Propagation::Proceed
+        });
+    }
+    {
+        let hover = side_gtk_hovered.clone();
+        let hold = side_hold_until.clone();
+        let app_weak = Rc::downgrade(browser);
+        sidebar.webview().connect_leave_notify_event(move |_, event| {
+            if event.detail() != gtk::gdk::NotifyType::Inferior
+                && event.mode() == gtk::gdk::CrossingMode::Normal
+            {
+                hover.set(false);
+                if let Some(app) = app_weak.upgrade() {
+                    app.borrow_mut().sidebar_hovered = false;
+                }
+                let next = std::time::Instant::now() + Duration::from_millis(120);
+                if hold.get().is_none_or(|cur| cur < next) {
+                    hold.set(Some(next));
+                }
+            }
+            gtk::glib::Propagation::Proceed
+        });
+    }
+    {
+        let app_weak = Rc::downgrade(browser);
+        let hold = side_hold_until.clone();
+        let host_weak = sidebar_host.downgrade();
+        let sensor_weak = side_sensor.downgrade();
+        let inside = win_pointer_inside.clone();
+        side_sensor.connect_enter_notify_event(move |_, _| {
+            inside.set(true);
+            if let Some(app) = app_weak.upgrade() {
+                if app.borrow().preferences.minimal_chrome {
+                    hold.set(Some(
+                        std::time::Instant::now() + Duration::from_millis(240),
+                    ));
+                    let width = app.borrow().preferences.sidebar_width as i32;
+                    if let Some(host) = host_weak.upgrade() {
+                        host.set_size_request(width, -1);
+                        host.show_all();
+                        host.queue_resize();
+                    }
+                    if let Some(sensor) = sensor_weak.upgrade() {
+                        sensor.hide();
+                    }
+                }
+            }
+            gtk::glib::Propagation::Proceed
+        });
+    }
+
+    {
+        let app_weak = Rc::downgrade(browser);
+        toolbar_webview.add_events(gtk::gdk::EventMask::BUTTON_PRESS_MASK);
+        toolbar_webview.connect_button_press_event(move |_, event| {
+            if event.button() == 1 {
+                if let Some(app) = app_weak.upgrade() {
+                    app.borrow_mut().last_toolbar_press = (
+                        event.root().0 as i32,
+                        event.root().1 as i32,
+                        event.time(),
+                    );
+                }
+            }
+            gtk::glib::Propagation::Proceed
+        });
+    }
+    {
+        let hover = top_gtk_hovered.clone();
+        let inside = win_pointer_inside.clone();
+        toolbar_webview.connect_enter_notify_event(move |_, _| {
+            hover.set(true);
+            inside.set(true);
+            gtk::glib::Propagation::Proceed
+        });
+    }
+    {
+        let hover = top_gtk_hovered.clone();
+        let hold = top_hold_until.clone();
+        let app_weak = Rc::downgrade(browser);
+        toolbar_webview.connect_leave_notify_event(move |_, event| {
+            if event.detail() != gtk::gdk::NotifyType::Inferior
+                && event.mode() == gtk::gdk::CrossingMode::Normal
+            {
+                hover.set(false);
+                if let Some(app) = app_weak.upgrade() {
+                    app.borrow_mut().toolbar_hovered = false;
+                }
+                let next = std::time::Instant::now() + Duration::from_millis(120);
+                if hold.get().is_none_or(|cur| cur < next) {
+                    hold.set(Some(next));
+                }
+            }
+            gtk::glib::Propagation::Proceed
+        });
+    }
+    {
+        let app_weak = Rc::downgrade(browser);
+        let hold = top_hold_until.clone();
+        let host_weak = toolbar_host.downgrade();
+        let sensor_weak = top_sensor.downgrade();
+        let inside = win_pointer_inside.clone();
+        top_sensor.connect_enter_notify_event(move |_, _| {
+            inside.set(true);
+            if let Some(app) = app_weak.upgrade() {
+                let prefs = app.borrow().preferences.clone();
+                if prefs.minimal_chrome {
+                    hold.set(Some(
+                        std::time::Instant::now() + Duration::from_millis(240),
+                    ));
+                    if let Some(host) = host_weak.upgrade() {
+                        host.set_size_request(-1, toolbar_height(&prefs));
+                        host.show_all();
+                    }
+                    if let Some(sensor) = sensor_weak.upgrade() {
+                        sensor.hide();
+                    }
+                }
+            }
+            gtk::glib::Propagation::Proceed
+        });
+    }
+
     let settings = build_shell_view(browser, &settings_host, "settings", Rc::clone(&shell_views));
     settings_host.hide();
     shell_views.borrow_mut().push(toolbar);
@@ -2483,57 +2723,275 @@ fn install_react_chrome(
     browser.borrow_mut().shell_views = Some(Rc::clone(&shell_views));
     browser.borrow_mut().settings_host = Some(settings_host);
     broadcast_shell_state(browser, &shell_views);
+
     let weak = Rc::downgrade(browser);
-    let popup_state = Rc::new(std::cell::Cell::new(false));
-    let enter_state = popup_state.clone();
-    toolbar_webview.connect_enter_notify_event(move |_, _| {
-        enter_state.set(true);
-        gtk::glib::Propagation::Proceed
-    });
-    let leave_state = popup_state.clone();
-    toolbar_webview.connect_leave_notify_event(move |_, event| {
-        if event.detail() != gtk::gdk::NotifyType::Inferior {
-            leave_state.set(false);
-        }
-        gtk::glib::Propagation::Proceed
-    });
     let toolbar_weak = toolbar_host.downgrade();
-    let controls_weak = window_controls.downgrade();
+    let toolbar_spacer_weak = toolbar_spacer.downgrade();
+    let top_sensor_weak = top_sensor.downgrade();
+    let sidebar_weak = sidebar_host.downgrade();
+    let sidebar_spacer_weak = sidebar_spacer.downgrade();
+    let side_sensor_weak = side_sensor.downgrade();
+    let docked_hbox_weak = docked_hbox.downgrade();
+    let body_overlay_weak = body_overlay.downgrade();
+    let views_weak = Rc::downgrade(&shell_views);
     gtk::glib::timeout_add_local(Duration::from_millis(16), move || {
-        let (Some(app), Some(host), Some(controls)) = (
+        let (
+            Some(app_rc),
+            Some(toolbar_host),
+            Some(toolbar_spacer),
+            Some(top_sensor),
+            Some(sidebar_host),
+            Some(sidebar_spacer),
+            Some(side_sensor),
+            Some(docked_hbox),
+            Some(body_overlay),
+        ) = (
             weak.upgrade(),
             toolbar_weak.upgrade(),
-            controls_weak.upgrade(),
-        ) else {
+            toolbar_spacer_weak.upgrade(),
+            top_sensor_weak.upgrade(),
+            sidebar_weak.upgrade(),
+            sidebar_spacer_weak.upgrade(),
+            side_sensor_weak.upgrade(),
+            docked_hbox_weak.upgrade(),
+            body_overlay_weak.upgrade(),
+        )
+        else {
             return gtk::glib::ControlFlow::Break;
         };
-        let app = app.borrow();
-        let visible = (!app.preferences.address_hover && !app.preferences.minimal_chrome)
-            || app.toolbar_hovered
-            || popup_state.get()
-            || app.settings_open
-            || app.chrome_focused
-            || app.chrome_popup_open;
-        let target = if visible {
-            toolbar_height(&app.preferences)
-        } else {
-            8
-        };
-        if host.height_request() != target {
-            let current = host.height_request();
-            let animated = gtk::Settings::default().is_some_and(|s| s.is_gtk_enable_animations());
-            let next = if animated && (target - current).abs() > 2 {
-                current + ((target - current) as f64 * 0.25).round() as i32
+
+        let now = std::time::Instant::now();
+        let state_changed = {
+            let mut app = app_rc.borrow_mut();
+            let minimal = app.preferences.minimal_chrome;
+            let auto_toolbar = minimal;
+            let tb_height = toolbar_height(&app.preferences);
+            let is_collapsed_pref =
+                app.preferences.sidebar_collapsed || app.preferences.layout == "compact";
+            let sidebar_side_align = if app.preferences.sidebar_side == "right" {
+                gtk::Align::End
             } else {
-                target
+                gtk::Align::Start
             };
-            host.set_size_request(-1, next);
-        }
-        if controls.is_visible() != visible {
-            if visible {
-                controls.show_all();
+
+            if !auto_toolbar {
+                top_hold_until.set(None);
+            } else if top_hold_until.get().is_some_and(|until| now >= until) {
+                top_hold_until.set(None);
+            }
+            if !minimal {
+                side_hold_until.set(None);
+            } else if side_hold_until.get().is_some_and(|until| now >= until) {
+                side_hold_until.set(None);
+            }
+            if !minimal && !app.preferences.sidebar_hover {
+                side_hold_until.set(None);
+            }
+
+            let top_holding = top_hold_until.get().is_some_and(|until| now < until);
+            let side_holding = side_hold_until.get().is_some_and(|until| now < until);
+
+            let (ptr_in_top_edge, ptr_in_toolbar, ptr_in_side_edge, ptr_in_sidebar) = app
+                .gtk_window
+                .as_ref()
+                .and_then(|win| {
+                    let gdk_win = win.window()?;
+                    let seat = gdk_win.display().default_seat()?;
+                    let pointer = seat.pointer()?;
+                    let (_subwin, px, py, _) = gdk_win.device_position(&pointer);
+                    let win_w = win.allocated_width();
+                    let win_h = win.allocated_height();
+                    if (px, py) != last_dev_pos.get() && (px, py) != (0, 0) {
+                        last_dev_pos.set((px, py));
+                        if px >= 0 && py >= 0 && px < win_w && py < win_h {
+                            win_pointer_inside.set(true);
+                        }
+                    }
+                    if !win_pointer_inside.get() || px < 0 || py < 0 || px >= win_w || py >= win_h
+                    {
+                        return Some((false, false, false, false));
+                    }
+                    let in_top_edge = py <= 6;
+                    let in_toolbar = py <= tb_height;
+                    let in_side_edge = if app.preferences.sidebar_side == "right" {
+                        px >= win_w - 6
+                    } else {
+                        px <= 6
+                    };
+                    let sb_w = sidebar_host.allocated_width().max(52);
+                    let sb_top = if auto_toolbar
+                        && (top_gtk_hovered.get() || app.toolbar_hovered || in_toolbar)
+                    {
+                        tb_height
+                    } else {
+                        0
+                    };
+                    let in_sidebar = py >= sb_top
+                        && if app.preferences.sidebar_side == "right" {
+                            px >= win_w - sb_w
+                        } else {
+                            px <= sb_w
+                        };
+                    Some((in_top_edge, in_toolbar, in_side_edge, in_sidebar))
+                })
+                .unwrap_or((false, false, false, false));
+
+            let toolbar_visible = !auto_toolbar
+                || top_gtk_hovered.get()
+                || app.toolbar_hovered
+                || top_holding
+                || ptr_in_top_edge
+                || (toolbar_host.is_visible() && ptr_in_toolbar)
+                || app.chrome_focused
+                || app.chrome_popup_open;
+
+            let sidebar_hover_active = side_gtk_hovered.get()
+                || app.sidebar_hovered
+                || side_holding
+                || ptr_in_side_edge
+                || (sidebar_host.is_visible() && ptr_in_sidebar);
+            let sidebar_visible = !minimal || sidebar_hover_active;
+            let sidebar_expanded = if minimal {
+                sidebar_hover_active
             } else {
-                controls.hide();
+                !is_collapsed_pref
+                    || (app.preferences.sidebar_hover
+                        && (side_gtk_hovered.get() || app.sidebar_hovered || ptr_in_sidebar))
+            };
+
+            let target_toolbar_spacer = if auto_toolbar { 0 } else { tb_height };
+            if toolbar_spacer.height_request() != target_toolbar_spacer {
+                toolbar_spacer.set_size_request(-1, target_toolbar_spacer);
+            }
+            if auto_toolbar && toolbar_spacer.is_visible() {
+                toolbar_spacer.hide();
+            } else if !auto_toolbar && !toolbar_spacer.is_visible() {
+                toolbar_spacer.show();
+            }
+            if toolbar_host.height_request() != tb_height {
+                toolbar_host.set_size_request(-1, tb_height);
+                toolbar_webview.set_size_request(-1, tb_height);
+            }
+            if toolbar_visible {
+                if !toolbar_host.is_visible() {
+                    toolbar_host.show_all();
+                }
+                if top_sensor.is_visible() {
+                    top_sensor.hide();
+                }
+            } else {
+                if toolbar_host.is_visible() {
+                    toolbar_host.hide();
+                    top_gtk_hovered.set(false);
+                    app.toolbar_hovered = false;
+                }
+                if auto_toolbar && !top_sensor.is_visible() {
+                    top_sensor.show();
+                } else if !auto_toolbar && top_sensor.is_visible() {
+                    top_sensor.hide();
+                }
+            }
+
+            if side_sensor.halign() != sidebar_side_align {
+                side_sensor.set_halign(sidebar_side_align);
+            }
+            if sidebar_host.halign() != sidebar_side_align {
+                sidebar_host.set_halign(sidebar_side_align);
+            }
+            let target_sidebar_margin_top = if auto_toolbar && toolbar_visible {
+                tb_height
+            } else {
+                0
+            };
+            if sb_top_offset.get() != target_sidebar_margin_top {
+                sb_top_offset.set(target_sidebar_margin_top);
+                sidebar_host.queue_resize();
+            }
+
+            let target_sidebar_spacer = if minimal {
+                0
+            } else if is_collapsed_pref {
+                52
+            } else {
+                app.preferences.sidebar_width as i32
+            };
+            if sidebar_spacer.width_request() != target_sidebar_spacer {
+                sidebar_spacer.set_size_request(target_sidebar_spacer, -1);
+            }
+            if minimal && sidebar_spacer.is_visible() {
+                sidebar_spacer.hide();
+            } else if !minimal && !sidebar_spacer.is_visible() {
+                sidebar_spacer.show();
+            }
+            docked_hbox.reorder_child(
+                &sidebar_spacer,
+                if app.preferences.sidebar_side == "right" {
+                    1
+                } else {
+                    0
+                },
+            );
+
+            let target_sidebar_width = if sidebar_expanded {
+                app.preferences.sidebar_width as i32
+            } else {
+                52
+            };
+            if sidebar_visible {
+                if !sidebar_host.is_visible() {
+                    sidebar_host.set_size_request(target_sidebar_width, -1);
+                    sidebar_webview.set_size_request(target_sidebar_width, -1);
+                    sidebar_host.show_all();
+                    sidebar_host.queue_resize();
+                    body_overlay.queue_resize();
+                } else {
+                    let current = sidebar_host.width_request();
+                    if current != target_sidebar_width || sidebar_host.allocated_width() != current {
+                        let animated = gtk::Settings::default()
+                            .is_some_and(|s| s.is_gtk_enable_animations());
+                        let next = if animated && (target_sidebar_width - current).abs() > 2 {
+                            current
+                                + ((target_sidebar_width - current) as f64 * 0.25).round() as i32
+                        } else {
+                            target_sidebar_width
+                        };
+                        sidebar_host.set_size_request(next, -1);
+                        sidebar_webview.set_size_request(next, -1);
+                        sidebar_host.queue_resize();
+                        body_overlay.queue_resize();
+                    }
+                }
+                if side_sensor.is_visible() {
+                    side_sensor.hide();
+                }
+            } else {
+                if sidebar_host.is_visible() {
+                    sidebar_host.hide();
+                    side_gtk_hovered.set(false);
+                    app.sidebar_hovered = false;
+                }
+                if minimal && !side_sensor.is_visible() {
+                    side_sensor.show();
+                } else if !minimal && side_sensor.is_visible() {
+                    side_sensor.hide();
+                }
+            }
+
+            let next_sidebar_revealed = if minimal {
+                sidebar_visible
+            } else {
+                is_collapsed_pref && sidebar_expanded
+            };
+            let next_toolbar_revealed = toolbar_visible;
+            let changed = app.sidebar_revealed != next_sidebar_revealed
+                || app.toolbar_revealed != next_toolbar_revealed;
+            app.sidebar_revealed = next_sidebar_revealed;
+            app.toolbar_revealed = next_toolbar_revealed;
+            changed
+        };
+        if state_changed {
+            if let Some(views) = views_weak.upgrade() {
+                broadcast_shell_state(&app_rc, &views);
             }
         }
         gtk::glib::ControlFlow::Continue
@@ -2694,6 +3152,34 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
                 "sidebar" => app.sidebar_hovered = hovered,
                 "toolbar" => app.toolbar_hovered = hovered,
                 _ => {}
+            }
+        }
+        bridge::BrowserCommand::WindowClose => {
+            if let Some(win) = browser.borrow().gtk_window.as_ref().cloned() {
+                win.close();
+            }
+        }
+        bridge::BrowserCommand::WindowMinimize => {
+            if let Some(win) = browser.borrow().gtk_window.as_ref().cloned() {
+                win.iconify();
+            }
+        }
+        bridge::BrowserCommand::WindowMaximize => {
+            if let Some(win) = browser.borrow().gtk_window.as_ref().cloned() {
+                if win.is_maximized() {
+                    win.unmaximize();
+                } else {
+                    win.maximize();
+                }
+            }
+        }
+        bridge::BrowserCommand::WindowDrag => {
+            let (win, (x, y, time)) = {
+                let app = browser.borrow();
+                (app.gtk_window.clone(), app.last_toolbar_press)
+            };
+            if let Some(win) = win {
+                win.begin_move_drag(1, x, y, time);
             }
         }
         bridge::BrowserCommand::PointerTrace { .. } => {}
@@ -2876,9 +3362,30 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
                         .as_bool()
                         .map(|v| app.preferences.address_hover = v)
                         .is_some(),
-                    "minimalChrome" => value
+                    "minimalChrome" | "minimalLumen" => value
                         .as_bool()
                         .map(|v| app.preferences.minimal_chrome = v)
+                        .is_some(),
+                    "cornerRadius" => value
+                        .as_u64()
+                        .filter(|v| *v <= 24)
+                        .map(|v| app.preferences.corner_radius = v as u16)
+                        .is_some(),
+                    "cornerTopLeft" => value
+                        .as_bool()
+                        .map(|v| app.preferences.corner_top_left = v)
+                        .is_some(),
+                    "cornerTopRight" => value
+                        .as_bool()
+                        .map(|v| app.preferences.corner_top_right = v)
+                        .is_some(),
+                    "cornerBottomLeft" => value
+                        .as_bool()
+                        .map(|v| app.preferences.corner_bottom_left = v)
+                        .is_some(),
+                    "cornerBottomRight" => value
+                        .as_bool()
+                        .map(|v| app.preferences.corner_bottom_right = v)
                         .is_some(),
                     "transparency" => value
                         .as_bool()
@@ -2902,41 +3409,16 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
                 changed
             };
             if changed {
-                let app = browser.borrow();
-                if let Some(controls) = app.native_controls.as_ref() {
-                    apply_native_controls_theme(controls, &app.preferences);
-                }
-                if let Some(menu) = app.main_menu.as_ref() {
-                    apply_native_widget_theme(menu, &app.preferences);
-                }
-                if let Some(views) = &app.shell_views {
-                    if let Some(sidebar) = views.borrow().get(1) {
-                        if let Some(host) = sidebar.webview().parent() {
-                            host.set_size_request(
-                                if app.preferences.minimal_chrome {
-                                    8
-                                } else if app.preferences.sidebar_collapsed
-                                    || app.preferences.layout == "compact"
-                                {
-                                    52
-                                } else {
-                                    app.preferences.sidebar_width as i32
-                                },
-                                -1,
-                            );
-                            if let Some(body) =
-                                host.parent().and_then(|p| p.downcast::<gtk::Box>().ok())
-                            {
-                                body.reorder_child(
-                                    &host,
-                                    if app.preferences.sidebar_side == "right" {
-                                        1
-                                    } else {
-                                        0
-                                    },
-                                );
-                            }
-                        }
+                {
+                    let mut app = browser.borrow_mut();
+                    if !app.preferences.minimal_chrome && !app.preferences.sidebar_hover {
+                        app.sidebar_hovered = false;
+                    }
+                    if !app.preferences.minimal_chrome && !app.preferences.address_hover {
+                        app.toolbar_hovered = false;
+                    }
+                    if let Some(menu) = app.main_menu.as_ref() {
+                        apply_native_widget_theme(menu, &app.preferences);
                     }
                 }
                 eprintln!("PREFERENCE_CHANGED");
@@ -2957,10 +3439,17 @@ fn shell_state(browser: &Browser) -> serde_json::Value {
         "activeWorkspaceId":"default", "canBack":browser.tabs.iter().find(|t| Some(t.id)==browser.active_id).and_then(|t| t.view.as_ref()).is_some_and(|v| v.webview().can_go_back()), "canForward":browser.tabs.iter().find(|t| Some(t.id)==browser.active_id).and_then(|t| t.view.as_ref()).is_some_and(|v| v.webview().can_go_forward()),
         "isLoading": browser.status.text().contains("Loading"), "isPrivate": browser.private_mode,
         "sidebarCollapsed":browser.preferences.sidebar_collapsed,
+        "sidebarRevealed":browser.sidebar_revealed,
         "sidebarHover":browser.preferences.sidebar_hover,
         "sidebarWidth":browser.preferences.sidebar_width,
         "addressHover":browser.preferences.address_hover,
         "minimalChrome":browser.preferences.minimal_chrome,
+        "toolbarRevealed":browser.toolbar_revealed,
+        "cornerRadius":browser.preferences.corner_radius,
+        "cornerTopLeft":browser.preferences.corner_top_left,
+        "cornerTopRight":browser.preferences.corner_top_right,
+        "cornerBottomLeft":browser.preferences.corner_bottom_left,
+        "cornerBottomRight":browser.preferences.corner_bottom_right,
         "transparency":browser.preferences.transparency,
         "layout":browser.preferences.layout,
         "theme":browser.preferences.theme,
@@ -3623,6 +4112,10 @@ fn build_view(browser: &Rc<RefCell<Browser>>, id: u64, url: &str, content: &gtk:
                         bridge::BrowserCommand::ShowDownloadFolder { id } => show_download_folder(&app_for_ipc, id),
                         bridge::BrowserCommand::FocusPage | bridge::BrowserCommand::SetChromeFocus { focused: _ } => {}
                         bridge::BrowserCommand::SetChromeHover { area: _, hovered: _ } => {}
+                        bridge::BrowserCommand::WindowClose
+                        | bridge::BrowserCommand::WindowMinimize
+                        | bridge::BrowserCommand::WindowMaximize
+                        | bridge::BrowserCommand::WindowDrag => {}
                         bridge::BrowserCommand::PointerTrace { .. } => {}
                         bridge::BrowserCommand::SetPreference { key: _, value: _ } => {}
                     }

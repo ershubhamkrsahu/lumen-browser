@@ -78,6 +78,10 @@ pub enum BrowserCommand {
         area: String,
         hovered: bool,
     },
+    WindowClose,
+    WindowMinimize,
+    WindowMaximize,
+    WindowDrag,
     PointerTrace {
         stage: String,
         detail: String,
@@ -144,5 +148,13 @@ mod tests {
             Some(BrowserCommand::CreateTab { .. })
         ));
         assert!(parse_trusted("not-json", Some("lumen-shell")).is_none());
+    }
+
+    #[test]
+    fn accepts_window_control_commands() {
+        for action in ["windowClose", "windowMinimize", "windowMaximize", "windowDrag"] {
+            let body = format!(r#"{{"kind":"browser-command","command":{{"type":"{action}"}}}}"#);
+            assert!(parse_trusted(&body, Some("lumen-shell")).is_some());
+        }
     }
 }

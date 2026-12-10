@@ -35,6 +35,11 @@ export interface BrowserState {
   addressHover?: boolean;
   minimalChrome?: boolean;
   toolbarRevealed?: boolean;
+  cornerRadius?: number;
+  cornerTopLeft?: boolean;
+  cornerTopRight?: boolean;
+  cornerBottomLeft?: boolean;
+  cornerBottomRight?: boolean;
   transparency?: boolean;
   layout: LayoutMode;
   theme: Theme;
@@ -72,6 +77,10 @@ export type BrowserCommand =
   | { type: 'focusPage' }
   | { type: 'setChromeFocus'; focused: boolean }
   | { type: 'setChromeHover'; area: 'sidebar' | 'toolbar'; hovered: boolean }
+  | { type: 'windowClose' }
+  | { type: 'windowMinimize' }
+  | { type: 'windowMaximize' }
+  | { type: 'windowDrag' }
   | { type: 'pointerTrace'; stage: string; detail: string }
   | { type: 'setPreference'; key: string; value: string | number | boolean };
 

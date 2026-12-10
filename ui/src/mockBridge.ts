@@ -13,6 +13,7 @@ const seed: BrowserState = {
   workspaces: [{ id: 'research', name: 'Research', color: '#6366F1' }, { id: 'work', name: 'Work', color: '#22C55E' }],
   activeWorkspaceId: 'research', canBack: true, canForward: false, isLoading: false, isPrivate: false,
   sidebarCollapsed: false, sidebarRevealed: false, sidebarCollapsedWidth: 36, layout: 'vertical', theme: 'dark', accent: '#6366F1', sidebarSide: 'left', density: 'comfortable', textSize: 'default', settingsOpen: false, minimalChrome: false,
+  cornerRadius: 10, cornerTopLeft: true, cornerTopRight: true, cornerBottomLeft: false, cornerBottomRight: false,
   downloads: [{ id: '1', name: 'rust-book.pdf', progress: 0.72, bytes: '2.1 / 2.9 MB' }],
   engine: { trackerCount: 12, sandbox: true, memoryMiB: 261 },
 };
@@ -62,6 +63,12 @@ export class MockBridge implements BrowserBridge {
         else if (key === 'sidebarHover') this.state.sidebarHover = Boolean(command.value);
         else if (key === 'sidebarWidth') this.state.sidebarWidth = Number(command.value);
         else if (key === 'addressHover') this.state.addressHover = Boolean(command.value);
+        else if (key === 'minimalChrome' || command.key === 'minimalLumen') this.state.minimalChrome = Boolean(command.value);
+        else if (key === 'cornerRadius') this.state.cornerRadius = Number(command.value);
+        else if (key === 'cornerTopLeft') this.state.cornerTopLeft = Boolean(command.value);
+        else if (key === 'cornerTopRight') this.state.cornerTopRight = Boolean(command.value);
+        else if (key === 'cornerBottomLeft') this.state.cornerBottomLeft = Boolean(command.value);
+        else if (key === 'cornerBottomRight') this.state.cornerBottomRight = Boolean(command.value);
         else if (key === 'transparency') this.state.transparency = Boolean(command.value);
         break;
       }

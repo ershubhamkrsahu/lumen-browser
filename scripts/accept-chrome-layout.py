@@ -41,10 +41,9 @@ samples=[]
 def check(label):
     park()
     time.sleep(.8)
-    a=bounds(); h=named(a,'lumen-toolbar-host'); controls=named(a,'lumen-window-controls'); rail=named(a,'lumen-sidebar-host'); settings=named(a,'lumen-settings-host')
-    assert h['height']==TOOLBAR, (label,h)
-    assert controls['y']>=h['y'] and controls['y']+controls['height']<=h['y']+TOOLBAR, (label,controls)
-    assert rail['y']==settings['y']==h['y']+TOOLBAR, (label,rail,settings)
+    a=bounds(); h=named(a,'lumen-toolbar-host'); rail=named(a,'lumen-sidebar-host'); settings=named(a,'lumen-settings-host')
+    assert h['visible'] and h['height']==TOOLBAR, (label,h)
+    assert rail['visible'] and rail['y']==settings['y']==h['y']+TOOLBAR, (label,rail,settings)
     assert rail['height']==settings['height']==a[0]['height']-settings['y'], (label,a[0],settings)
     dom=[]
     for i,host in enumerate([h,rail,settings]):
@@ -76,7 +75,7 @@ try:
     a=check('tiled-translucent');assert named(a,'lumen-sidebar-host')['width']==52
     pref('transparency',False);b=check('tiled-opaque')
     pref('transparency',True);c=check('tiled-restored')
-    for n in ['lumen-toolbar-host','lumen-window-controls','lumen-settings-host','lumen-sidebar-host']:
+    for n in ['lumen-toolbar-host','lumen-settings-host','lumen-sidebar-host']:
         assert [(named(x,n)['width'],named(x,n)['height']) for x in [a,b,c]].count((named(a,n)['width'],named(a,n)['height']))==3
     lua(f'hl.dispatch(hl.dsp.window.float({{action="on",window="address:{address}"}}))')
     for height in [700,950]:
@@ -127,7 +126,7 @@ try:
         time.sleep(.5)
         assert 'command=OpenMenu' in (p/'launcher.log').read_text()
         subprocess.run(['wtype','-k','Escape'],check=True);time.sleep(.4)
-    # Minimal chrome: both chrome surfaces collapse to edge sensors and return on hover.
+    # Minimal Lumen: both chrome surfaces hide completely (0 visible pixels) and return on edge hover.
     command({'type':'closeSettings'});time.sleep(.5)
     c=next(c for c in clients() if c['pid']==pid)
     pref('minimalChrome',True);time.sleep(1)
@@ -138,22 +137,24 @@ try:
         time.sleep(1)
     park();time.sleep(1)
     a=bounds()
-    assert named(a,'lumen-toolbar-host')['height']==8, named(a,'lumen-toolbar-host')
-    assert named(a,'lumen-sidebar-host')['width']==8, named(a,'lumen-sidebar-host')
+    assert not named(a,'lumen-toolbar-host')['visible'], named(a,'lumen-toolbar-host')
+    assert not named(a,'lumen-sidebar-host')['visible'], named(a,'lumen-sidebar-host')
     if pointer:
         monitor=json.loads(subprocess.check_output(['hyprctl','monitors','-j']))[0]
         width=str(round(monitor['width']/monitor['scale']));height=str(round(monitor['height']/monitor['scale']))
         def hover(x,y):
             subprocess.run([pointer,str(c['at'][0]+x),str(c['at'][1]+y),width,height],check=True)
             time.sleep(1)
-        hover(300,4)
-        assert named(bounds(),'lumen-toolbar-host')['height']==TOOLBAR
+        hover(300,2)
+        h=named(bounds(),'lumen-toolbar-host')
+        assert h['visible'] and h['height']==TOOLBAR, h
         subprocess.run(['wtype','-k','Escape'],check=True);time.sleep(.5)
-        hover(4,200)
-        assert named(bounds(),'lumen-sidebar-host')['width']==180
+        hover(2,200)
+        s=named(bounds(),'lumen-sidebar-host')
+        assert s['visible'] and s['width']==180, s
         hover(500,300)
         a=bounds()
-        assert named(a,'lumen-toolbar-host')['height']==8 and named(a,'lumen-sidebar-host')['width']==8
+        assert not named(a,'lumen-toolbar-host')['visible'] and not named(a,'lumen-sidebar-host')['visible']
     pref('minimalChrome',False);time.sleep(1)
     subprocess.run(['grim','-g',f"{c['at'][0]},{c['at'][1]} {c['size'][0]}x{c['size'][1]}",str(OUT/'complete-window.png')],check=True)
     assert json.loads(state.read_text())['preferences']['sidebar_collapsed_width']==36

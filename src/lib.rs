@@ -35,6 +35,16 @@ pub struct Preferences {
     pub text_size: String,
     #[serde(default)]
     pub minimal_chrome: bool,
+    #[serde(default = "default_corner_radius")]
+    pub corner_radius: u16,
+    #[serde(default = "default_corner_top_left")]
+    pub corner_top_left: bool,
+    #[serde(default = "default_corner_top_right")]
+    pub corner_top_right: bool,
+    #[serde(default)]
+    pub corner_bottom_left: bool,
+    #[serde(default)]
+    pub corner_bottom_right: bool,
 }
 
 fn default_zoom() -> f64 {
@@ -65,6 +75,15 @@ fn default_sidebar_width() -> u16 {
 fn default_sidebar_collapsed_width() -> u16 {
     36
 }
+fn default_corner_radius() -> u16 {
+    10
+}
+fn default_corner_top_left() -> bool {
+    true
+}
+fn default_corner_top_right() -> bool {
+    true
+}
 
 impl Default for Preferences {
     fn default() -> Self {
@@ -84,6 +103,11 @@ impl Default for Preferences {
             density: default_density(),
             text_size: default_text_size(),
             minimal_chrome: false,
+            corner_radius: default_corner_radius(),
+            corner_top_left: default_corner_top_left(),
+            corner_top_right: default_corner_top_right(),
+            corner_bottom_left: false,
+            corner_bottom_right: false,
         }
     }
 }
@@ -362,6 +386,11 @@ mod preference_tests {
         assert!(!data.preferences.address_hover);
         assert!(!data.preferences.minimal_chrome);
         assert!(!data.preferences.transparency);
+        assert_eq!(data.preferences.corner_radius, 10);
+        assert!(data.preferences.corner_top_left);
+        assert!(data.preferences.corner_top_right);
+        assert!(!data.preferences.corner_bottom_left);
+        assert!(!data.preferences.corner_bottom_right);
     }
 
     #[test]
@@ -378,6 +407,9 @@ mod preference_tests {
         data.preferences.transparency = true;
         data.preferences.density = "compact".into();
         data.preferences.text_size = "large".into();
+        data.preferences.corner_radius = 16;
+        data.preferences.corner_top_left = false;
+        data.preferences.corner_bottom_right = true;
 
         let saved = encode_data(&data).expect("serialize profile");
         let restored = decode_data(&saved).expect("restore profile");
@@ -392,6 +424,11 @@ mod preference_tests {
         assert!(restored.preferences.transparency);
         assert_eq!(restored.preferences.density, "compact");
         assert_eq!(restored.preferences.text_size, "large");
+        assert_eq!(restored.preferences.corner_radius, 16);
+        assert!(!restored.preferences.corner_top_left);
+        assert!(restored.preferences.corner_top_right);
+        assert!(!restored.preferences.corner_bottom_left);
+        assert!(restored.preferences.corner_bottom_right);
     }
 }
 
