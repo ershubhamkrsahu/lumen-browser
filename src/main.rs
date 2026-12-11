@@ -2244,7 +2244,9 @@ fn switch_tab(browser: &Rc<RefCell<Browser>>, id: u64) {
             app.settings_return_tab = None;
             app.settings_host.clone()
         };
-        if let Some(host) = host { host.hide(); }
+        if let Some(host) = host {
+            host.hide();
+        }
     }
     let close_find_bar = {
         let app = browser.borrow();
@@ -3264,8 +3266,11 @@ fn list_custom_wallpapers() -> Vec<String> {
 fn reload_home_tabs(browser: &Rc<RefCell<Browser>>) {
     let views = {
         let app = browser.borrow();
-        app.tabs.iter()
-            .filter(|tab| tab.state.url == lumen_browser::HOME_PAGE_URL || tab.state.url == "lumen://home/")
+        app.tabs
+            .iter()
+            .filter(|tab| {
+                tab.state.url == lumen_browser::HOME_PAGE_URL || tab.state.url == "lumen://home/"
+            })
             .filter_map(|tab| tab.view.as_ref().map(|view| view.webview().clone()))
             .collect::<Vec<_>>()
     };
@@ -3983,7 +3988,7 @@ fn shell_state(browser: &Browser) -> serde_json::Value {
 }
 
 fn open_settings(browser: &Rc<RefCell<Browser>>) {
-    let host = {
+    let (host, active_view) = {
         let mut app = browser.borrow_mut();
         let Some(host) = app.settings_host.clone() else {
             drop(app);
@@ -3996,8 +4001,17 @@ fn open_settings(browser: &Rc<RefCell<Browser>>) {
         app.settings_return_tab = app.active_id;
         app.settings_open = true;
         app.chrome_popup_open = false;
-        host
+        let active_view = app
+            .tabs
+            .iter()
+            .find(|tab| Some(tab.id) == app.active_id)
+            .and_then(|tab| tab.view.as_ref())
+            .map(|view| view.webview().clone());
+        (host, active_view)
     };
+    if let Some(view) = active_view {
+        view.set_visible(false);
+    }
     host.show_all();
     notify_shell(browser);
     focus_active_page(browser);
@@ -4010,10 +4024,17 @@ fn close_settings(browser: &Rc<RefCell<Browser>>) {
             return;
         }
         app.settings_open = false;
-        (app.settings_host.clone(), app.settings_return_tab.take(), app.active_id)
+        (
+            app.settings_host.clone(),
+            app.settings_return_tab.take(),
+            app.active_id,
+        )
     };
     if let Some(host) = host {
         host.hide();
+    }
+    if let Some(view) = active_tab.and_then(|id| native_view_for_tab(browser, id)) {
+        view.set_visible(true);
     }
     if let Some(id) = return_tab.filter(|id| Some(*id) != active_tab) {
         switch_tab(browser, id);

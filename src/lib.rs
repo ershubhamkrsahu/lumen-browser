@@ -471,7 +471,10 @@ mod preference_tests {
         assert!(!restored.preferences.corner_bottom_left);
         assert!(restored.preferences.corner_bottom_right);
         assert!(!restored.preferences.restore_tabs);
-        assert_eq!(restored.preferences.home_wallpaper, "preset:nordic-mist.jpg");
+        assert_eq!(
+            restored.preferences.home_wallpaper,
+            "preset:nordic-mist.jpg"
+        );
         assert_eq!(restored.preferences.home_favorites_mode, "always");
         assert_eq!(restored.preferences.home_history_mode, "off");
         assert!(!restored.preferences.home_show_favorites);
