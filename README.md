@@ -1,151 +1,113 @@
 # Lumen Browser
 
-Lumen is a Rust Linux browser prototype investigating Helium-like tab behavior with a small, measured shell. It is intentionally restricted to controlled local fixtures until the embedded-engine security review is complete.
+**Lumen is an open-source Linux browser prototype built with Rust, GTK, WebKitGTK, and a React/TypeScript browser shell.** It explores tab organization, a focused settings experience, and browser controls that remain close at hand.
+
+> **Prototype notice:** Lumen is not yet intended for unrestricted general browsing. Local fixtures are the default. The optional HTTPS preview is deliberately restricted, and its content filter is a small demonstration rule rather than a maintained tracker-protection list. Review [the security boundary](#security-and-current-limits) before using it with real browsing data.
+
+## Features
+
+- **Navigation:** address bar for HTTPS URLs, bare domains, and search; configurable search provider; Back, Forward, Reload, Stop, and Find in Page.
+- **Tabs:** sidebar and compact layouts, pinned tabs, named tab groups, searchable tabs, recently closed tab recovery, and named sessions.
+- **Browser pages:** Settings, Downloads, Privacy & Security, History, and Bookmarks open as pages in the app panel.
+- **Downloads:** live progress, cancel and retry, open the finished file or its folder, choose a default folder, and ask for a destination for each download.
+- **Privacy controls:** tracking-filter toggle and per-site exceptions, per-site camera/microphone/location/notification settings, site-data inspection, and time-range cleanup for history, cookies, site storage, and cache. Website permissions are denied unless allowed for a site.
+- **Appearance and accessibility:** system/light/dark themes, custom accent, compact or comfortable density, text scaling, wallpaper, favorites/history visibility, reduced motion, higher contrast, and a stronger keyboard focus indicator.
+- **Custom controls:** searchable and editable keyboard shortcuts, plus editable four-direction gestures for trackpad swipes and right-button drags.
+- **Import and export:** bookmarks as JSON or browser bookmark HTML; portable Lumen settings as JSON.
+- **Local-first profile:** bookmarks, history, preferences, tab metadata, named sessions, and recently closed tabs are stored in the local profile.
+
+Lumen currently exposes one browser workspace. Tabs can be pinned and grouped within it; creating and switching between multiple workspaces is not implemented yet. In-progress downloads do not resume after restart.
+
+## Why Rust?
+
+Rust gives the browser host explicit ownership of tabs, downloads, and profile data while integrating directly with Linux desktop libraries. It also makes the command boundary between the trusted browser shell and page content visible in the code. Rust is a language choice, not a security guarantee: the WebKitGTK build, sandbox, TLS behavior, permission handling, and update path still need ongoing review.
+
+The browser host uses GTK 3, Wry, and WebKitGTK. React and TypeScript render the toolbar, sidebar, Settings, and other browser pages. A typed bridge connects the React shell to Rust; the host accepts browser commands only from the trusted `lumen-shell:` origin.
 
 ## Build and run
 
-Requires Rust stable, GTK/WebKit development libraries, and a Wayland or X11 session. The intended commands are:
+### Requirements
+
+- Linux with GTK 3 and WebKitGTK 4.1 development libraries
+- Rust stable and Cargo
+- [Bun](https://bun.sh/) for the React shell
+- A Wayland or X11 desktop session to launch the app
+
+Check that the native libraries are discoverable:
 
 ```sh
-source "$HOME/.cargo/env"
-LUMEN_SYSROOT=/path/to/system-or-user-webkit-sysroot ./scripts/env.sh cargo build --release
-LUMEN_SYSROOT=/path/to/system-or-user-webkit-sysroot ./scripts/env.sh cargo run --release
-LUMEN_SYSROOT=/path/to/system-or-user-webkit-sysroot ./scripts/env.sh cargo test
+pkg-config --modversion gtk+-3.0 webkit2gtk-4.1
 ```
 
-## Install for the app launcher
+Build the UI and browser:
 
-From this checkout, run:
+```sh
+cd ui
+bun install --frozen-lockfile
+bun run build
+cd ..
+cargo build --release --locked
+```
+
+Run with local fixtures and React chrome:
+
+```sh
+./target/release/lumen-browser --local-fixtures --react-native
+```
+
+Install a user-local launcher and packaged UI:
 
 ```sh
 ./scripts/install-user.sh
 ```
 
-This installs `~/.local/bin/lumen-browser` and a `Lumen Browser` desktop entry
-under `~/.local/share/applications`. The entry launches `lumen-browser
---profile`, which enables the restricted HTTPS preview without inheriting
-terminal variables. The browsing profile stores session, bookmarks, and
-history in `~/.local/state/lumen-browser/lumen-browser-state.json`; WebKit
-cache data uses `~/.cache/lumen-browser`. Development remains local-only with:
+The install script places the binary under `~/.local/bin`, a desktop entry under `~/.local/share/applications`, and the React assets under `~/.local/share/lumen-browser/ui`.
+
+The restricted HTTPS preview can be launched with:
 
 ```sh
-LUMEN_SYSROOT=/path/to/system-or-user-webkit-sysroot \
-  ./scripts/env.sh cargo run --release -- --local-fixtures
+./target/release/lumen-browser --profile --react-native
 ```
 
-Run the install command again to update the installed binary and desktop entry.
+Profile mode enables only HTTPS and localhost HTTP, forces the WebKitGTK sandbox, rejects invalid TLS, and uses a profile-specific state/cache directory. Local fixtures remain the default for development. Use a disposable profile when evaluating the preview.
 
-The address bar accepts HTTPS URLs, bare domains, and search text. Searches use
-DuckDuckGo by default (`https://duckduckgo.com/?q={query}`); change the template
-from the in-app Settings window. Ctrl+T/W/Shift+T create, close, and reopen
-tabs; Ctrl+Tab and Ctrl+Shift+Tab cycle tabs; Ctrl+L focuses the address bar;
-Ctrl+R reloads; and Ctrl+D toggles a bookmark. Bookmarks and searchable history
-are available from the native toolbar and persist in the browsing profile.
+### React shell only
 
-Settings is opened from the native toolbar. Its search field recognizes
-`zoom`, `camera`, `startup`, and `sleeping tabs`; zoom changes apply immediately
-and persist, while category rows identify controls still awaiting their engine
-or UI implementation.
-
-The browser chrome uses native GTK 3.24 widgets and symbolic icons. The active
-tab has a selected-color outline, the address bar expands between navigation
-and site controls, and private windows show a persistent `Private window`
-label. Icon-only controls expose accessible names and tooltips. For a clean UI
-demo using disposable local state, run:
-
-```sh
-state_dir=$(mktemp -d /tmp/lumen-ui-state-XXXXXX)
-XDG_STATE_HOME="$state_dir" XDG_CACHE_HOME="$state_dir/cache" \
-  LUMEN_UI_DEMO=1 ./target/release/lumen-browser
-```
-
-Reference captures from the release build are kept in `artifacts/ui-five-tabs.png`,
-`artifacts/ui-settings-dark.png`, `artifacts/ui-settings-light.png`, and
-`artifacts/ui-privacy-dark.png`.
-
-The managed host has Rust installed. Its WebKitGTK runtime was unpacked into a user-local sysroot for compilation, but runtime helper paths are absolute; a normal host should install the distro `webkit2gtk-4.1` package instead.
-
-## Benchmark
-
-`bench/pss.sh` measures browser-run PSS from `/proc/$pid/smaps_rollup`; it records missing/inaccessible samples rather than treating them as zero. After a release build, repeat the ten-tab control/treatment pair with:
-
-```sh
-: > /tmp/lumen-ten-tabs.jsonl
-for pair in 1 2 3 4 5; do
-  ./bench/ten-tab-experiment.sh control /tmp/lumen-ten-tabs.jsonl
-  ./bench/ten-tab-experiment.sh discard /tmp/lumen-ten-tabs.jsonl
-done
-```
-
-The separate return-latency harness is `bench/return-latency.sh live|discarded OUTPUT.jsonl`. The automatic cap is opt-in with `LUMEN_AUTO_RECLAIM_LIMIT=2`; it remains off by default.
-
-The ten-tab benchmark uses `fixtures/workload-01.html` through `workload-10.html`. Each fixture exposes a unique `window.lumenFixtureId` and sets `window.lumenWorkloadComplete` only after its workload finishes. The benchmark fails if all ten completion signals are not observed.
-
-The first five-pair Helium comparison is reproducible with the release binary
-and disposable profiles:
-
-```sh
-./bench/helium-ten-tab.sh artifacts/helium-ten-tab.jsonl
-./bench/helium-one-tab.sh artifacts/helium-one-tab.jsonl
-```
-
-The recorded comparison matched page CSS metrics at `980x942 @ 2x`, but not
-the physical compositor surface. It found Lumen lower at one tab and higher at
-ten tabs; see `STATUS.md` for paired values and missing-sample accounting.
-The old 35.73% one-tab result remains labeled with its original workload and
-viewport and is not substituted by this experiment.
-
-`bench/lumen-close-nine.sh` measures the separate close-nine checkpoint. The
-current WebKitGTK build keeps its helper/process set alive over the measured
-settling interval, so closing views is not currently presented as an immediate
-PSS reduction.
-
-## Security boundary
-
-The current Wry/WebKitGTK prototype is not approved for general browsing: WebKitGTK's process/sandbox/site-isolation properties must be verified for the exact distro build. No certificate override, `--no-sandbox`, or single-process shortcut is used. See `docs/adr-0001-engine.md`.
-
-## Restricted HTTPS preview
-
-Local fixtures remain the default. The disposable preview enables only HTTPS
-and localhost HTTP, forces the WebKitGTK sandbox, denies permissions, rejects
-invalid TLS, blocks new-window requests, and prevents a remote page from
-navigating to a local fixture. Use a disposable state directory:
-
-```sh
-state_dir=$(mktemp -d /tmp/lumen-preview-state-XXXXXX)
-XDG_STATE_HOME="$state_dir" LUMEN_PREVIEW=1 LUMEN_ENABLE_NETWORK=1 \
-  ./scripts/env.sh target/release/lumen-browser
-```
-
-The verified scripted check is reproducible with `LUMEN_HTTPS_CHECK=1`; it
-loads `https://example.com`, follows its IANA link, goes Back, and Reloads.
-Content blocking and broad site compatibility are not provided by this preview.
-
-## React shell preview
-
-The independently runnable React/TypeScript chrome is under `ui/`. It uses a
-mock backend by default, so it never touches the real browser profile:
+The UI can run against a mock bridge without launching WebKitGTK or touching the browser profile:
 
 ```sh
 cd ui
-bun install
+bun install --frozen-lockfile
 bun run dev -- --host 127.0.0.1
 ```
 
-Use `bun run build` for the offline static bundle. The typed `BrowserBridge`
-interface is in `ui/src/types.ts`; `MockBridge` powers the standalone shell and
-`RustBridge` uses Wry IPC only from the trusted `lumen-shell:` origin. The Rust
-host validates that origin and command schema in `src/bridge.rs`; ordinary page
-IPC is rejected. The installed launcher packages the built shell under
-`~/.local/share/lumen-browser/ui` and opens React toolbar/sidebar WebViews by
-default beside the Rust-owned WebKit page. The GTK path remains available with:
+The standalone shell has seeded demo data; it is not a substitute for native integration checks.
+
+## Checks
+
+Run Rust and UI checks before opening a pull request:
 
 ```sh
-~/.local/bin/lumen-browser --profile --gtk-fallback
+cargo test --locked
+cargo build --release --locked
+cd ui
+bun install --frozen-lockfile
+bun test
+bun run build
 ```
 
-The native Wayland check verified Ctrl+L → `https://example.com` → Enter,
-committed URL reflection, second-tab creation, Ctrl+Shift+Tab switching, and a
-`739x999` page viewport matching its WebKit allocation.
-In the installed React shell, the main menu opens the trusted page-area Settings
-view; Escape returns to the page.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for review and acceptance criteria.
+
+## Security and current limits
+
+- The project is a prototype, not a production-ready browser recommendation.
+- The content blocker is a controlled demonstration rule; it does not use a maintained filter list.
+- Workspace switching, extensions, synchronization, automatic updates, and download resumption are not implemented.
+- Site permission support depends on WebKitGTK and the Linux desktop environment.
+- Sandbox and engine behavior vary by distro build. See [ADR-0001](docs/adr-0001-engine.md) and [SECURITY.md](SECURITY.md).
+
+Please report security issues privately as described in [SECURITY.md](SECURITY.md), not in a public issue.
+
+## License
+
+Lumen is licensed under the GNU General Public License, version 3 or (at your option) any later version. See [LICENSE](LICENSE).

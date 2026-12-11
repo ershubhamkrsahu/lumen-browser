@@ -1,9 +1,24 @@
-# ADR-0001: engine boundary for the first slice
+# ADR-0001: Browser engine boundary
 
-Status: accepted for controlled fixtures; rejected for general browsing pending verification.
+**Status:** Accepted for a controlled Linux prototype; not approved for unrestricted general browsing.
 
-Helium embeds Chromium and inherits Chromium's multi-process sandbox, site isolation, certificate validation, and update channel. The first Rust slice uses Wry/WebKitGTK because it is a small Rust integration and is available in the target Linux ecosystem. That choice does not prove equivalent isolation: the exact WebKitGTK build, sandbox helper, renderer separation, and update cadence must be checked at runtime and against distro documentation.
+## Decision
 
-CEF is the alternative worth evaluating next. It offers Chromium compatibility and stronger embedding control, but its Rust bindings and distribution of matching CEF binaries make security-update delivery and reproducible packaging more complex. A general-browsing milestone requires evidence for sandboxing, site isolation, TLS validation, permissions, and timely engine updates. Until then Lumen accepts only `lumen://` fixtures.
+Use Wry with WebKitGTK for the first Linux implementation. GTK hosts the desktop window and browser controls; the Rust host owns navigation policy, tab lifecycle, profile state, and the trusted-shell command bridge. React/TypeScript renders the browser chrome.
 
-Evidence: [Wry Linux platform notes](https://github.com/tauri-apps/wry/blob/dev/README.md), [CEF sandbox setup](https://github.com/chromiumembedded/cef/blob/master/docs/sandbox_setup.md), [CEF Linux build/update notes](https://github.com/chromiumembedded/cef/blob/master/docs/chromium_update.md).
+## Rationale
+
+This stack integrates with GTK and WebKitGTK already available in the target Linux ecosystem and keeps browser state and native resource ownership in Rust. It supports the prototype without bundling a separate browser engine distribution.
+
+## Security boundary
+
+Local fixtures are the default. Profile mode enables only HTTPS and localhost HTTP, forces the WebKitGTK sandbox, rejects invalid TLS, and denies permissions unless the user allows them for a site. The trusted React shell uses the `lumen-shell:` protocol; ordinary page IPC is not accepted as browser commands.
+
+These controls do not establish equivalence with another engine's process isolation, site isolation, patch cadence, or sandbox behavior. The exact distro WebKitGTK build and runtime helpers must be reviewed. The content filter is a demonstration rule, not a maintained production list. Until engine isolation, updates, and site compatibility are independently validated, Lumen remains a prototype.
+
+## Revisit when
+
+- Target distro versions and WebKitGTK update channels are documented.
+- Sandbox, renderer separation, TLS, permissions, download paths, and page-to-shell IPC have reproducible tests for supported distro builds.
+- A maintained content-filter data source and update mechanism exist, if broad tracker protection is claimed.
+- Packaging and updates can deliver security fixes promptly.

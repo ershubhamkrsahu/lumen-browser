@@ -47,6 +47,15 @@ export interface BrowserState {
   sidebarSide: 'left' | 'right';
   density: 'compact' | 'comfortable';
   textSize?: 'default' | 'large';
+  reduceMotion?: boolean;
+  highContrast?: boolean;
+  strongFocus?: boolean;
+  gestures?: { left: string; right: string; up: string; down: string };
+  downloadsDirectory?: string;
+  askDownloadLocation?: boolean;
+  keyboardShortcuts?: { focusAddress: string; commandPalette: string; newTab: string; closeTab: string };
+  namedSessions?: { name: string; tabs: { title: string; url: string; pinned: boolean; group?: string | null }[] }[];
+  sitePermissions?: { site: string; permission: string; allowed: boolean }[];
   searchProvider?: string;
   restoreTabs?: boolean;
   homeWallpaper?: string;
@@ -56,6 +65,12 @@ export interface BrowserState {
   homeShowHistory?: boolean;
   customWallpapers?: string[];
   settingsOpen: boolean;
+  panelPage?: 'settings' | 'downloads' | 'privacy' | 'history' | 'bookmarks';
+  bookmarks?: { title: string; url: string; added_at: number }[];
+  history?: { title: string; url: string; visited_at: number }[];
+  protectionEnabled?: boolean;
+  activeSite?: string | null;
+  protectionExceptions?: string[];
   recentlyClosedCount?: number;
   downloads: Download[];
   engine: { trackerCount: number | null; sandbox: boolean; memoryMiB: number | null };
@@ -77,11 +92,28 @@ export type BrowserCommand =
   | { type: 'openMenu' }
   | { type: 'closeSettings' }
   | { type: 'openDownloads' }
+  | { type: 'openPrivacy' }
+  | { type: 'openHistory' }
+  | { type: 'openBookmarks' }
+  | { type: 'restoreClosedTab' }
+  | { type: 'setSitePermission'; site: string; permission: string; allowed: boolean }
+  | { type: 'saveNamedSession'; name: string }
+  | { type: 'restoreNamedSession'; name: string }
+  | { type: 'deleteNamedSession'; name: string }
+  | { type: 'clearHistory' }
+  | { type: 'clearBrowsingData'; range: 'hour' | 'day' | 'week' | 'month' | 'all' }
+  | { type: 'removeBookmark'; url: string }
+  | { type: 'importBookmarks'; items: { title: string; url: string; added_at: number }[] }
+  | { type: 'setProtectionEnabled'; enabled: boolean }
+  | { type: 'setSiteProtectionException'; site: string; enabled: boolean }
+  | { type: 'openSiteData' }
   | { type: 'cancelDownload'; id: string }
   | { type: 'retryDownload'; id: string }
   | { type: 'dismissDownload'; id: string }
   | { type: 'openDownloadedFile'; id: string }
   | { type: 'showDownloadFolder'; id: string }
+  | { type: 'openDownloadsFolder' }
+  | { type: 'chooseDownloadFolder' }
   | { type: 'focusPage' }
   | { type: 'setChromeFocus'; focused: boolean }
   | { type: 'setChromeHover'; area: 'sidebar' | 'toolbar'; hovered: boolean }

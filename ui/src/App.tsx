@@ -1,8 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { ChangeEvent } from 'react';
 import type { CSSProperties } from 'react';
 import {
   AudioLines,
   Check,
+  Compass,
   ChevronLeft,
   ChevronRight,
   Command,
@@ -19,7 +21,7 @@ import {
   Search,
   Settings,
   ShieldCheck,
-  Sparkles,
+  Route,
   Square,
   X,
 } from 'lucide-react';
@@ -64,6 +66,20 @@ const textSizeOptions = [
   { value: 'large', label: 'Larger' },
 ] as const;
 
+const dataRangeOptions = [
+  { value: 'hour', label: 'Last hour' },
+  { value: 'day', label: 'Last day' },
+  { value: 'week', label: 'Last week' },
+  { value: 'month', label: 'Last month' },
+  { value: 'all', label: 'All time' },
+] as const;
+const keyboardShortcutRows = [
+  ['focusAddress', 'Focus address bar', 'Ctrl+L'],
+  ['commandPalette', 'Open command palette', 'Ctrl+K'],
+  ['newTab', 'New tab', 'Ctrl+T'],
+  ['closeTab', 'Close current tab', 'Ctrl+W'],
+] as const;
+
 const homeDisplayOptions = [
   { value: 'hover', label: 'On hover' },
   { value: 'always', label: 'Always' },
@@ -78,6 +94,10 @@ const layoutOptions = [
 const sideOptions = [
   { value: 'left', label: 'Left' },
   { value: 'right', label: 'Right' },
+] as const;
+const startupOptions = [
+  { value: 'restore', label: 'Previous tabs' },
+  { value: 'home', label: 'Home page' },
 ] as const;
 
 const searchEngines = [
@@ -157,8 +177,18 @@ function SearchEngineIcon({ provider }: { provider?: string }) {
   return <Icon as={Search} size="sm" />;
 }
 
+function matchesShortcut(event: KeyboardEvent, shortcut: string | undefined, fallback: string) {
+  const modifiers = [
+    event.ctrlKey || event.metaKey ? 'Ctrl' : '',
+    event.altKey ? 'Alt' : '',
+    event.shiftKey ? 'Shift' : '',
+  ].filter(Boolean);
+  const pressed = event.key.length === 1 ? event.key.toUpperCase() : event.key;
+  return [...modifiers, pressed].join('+').toLowerCase() === (shortcut || fallback).toLowerCase();
+}
+
 function shellClasses(state: BrowserState, base: string) {
-  return `${base} theme-${state.theme} density-${state.density} text-size-${state.textSize ?? 'default'}${state.minimalChrome ? ' minimal-chrome' : ''}`;
+  return `${base} theme-${state.theme} density-${state.density} text-size-${state.textSize ?? 'default'}${state.minimalChrome ? ' minimal-chrome' : ''}${state.highContrast ? ' high-contrast' : ''}${state.strongFocus ? ' strong-focus' : ''}${state.reduceMotion ? ' reduce-motion' : ''}`;
 }
 
 function shellStyle(state: BrowserState): CSSProperties {
@@ -177,34 +207,41 @@ export function BrowserShell({ bridge }: { bridge: BrowserBridge }) {
   const [omnibox, setOmnibox] = useState('');
   const [focused, setFocused] = useState(false);
   const [palette, setPalette] = useState(false);
-  const [settings, setSettings] = useState(false);
   const [query, setQuery] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
   useEffect(() => { bridge.getState().then(setState); return bridge.subscribe(setState); }, [bridge]);
   useEffect(() => {
+    const shellWindow = window as Window & { __lumenOpenPalette?: () => void };
+    shellWindow.__lumenOpenPalette = () => setPalette(true);
+    return () => { delete shellWindow.__lumenOpenPalette; };
+  }, []);
+  useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'l') {
-        event.preventDefault();
-        setFocused(true);
-        inputRef.current?.focus();
-        inputRef.current?.select();
-      }
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
-        event.preventDefault();
-        setPalette(true);
-      }
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 't') {
-        event.preventDefault();
-        bridge.dispatch({ type: 'createTab' });
-      }
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'w') {
-        event.preventDefault();
-        if (state?.tabs.length && active) bridge.dispatch({ type: 'closeTab', id: active.id });
-      }
       if (event.key === 'Escape') {
         setPalette(false);
         setFocused(false);
         inputRef.current?.blur();
+        return;
+      }
+      const target = event.target;
+      if (target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
+      const shortcuts = state?.keyboardShortcuts;
+      const matches = (key: keyof NonNullable<BrowserState['keyboardShortcuts']>, fallback: string) => matchesShortcut(event, shortcuts?.[key], fallback);
+      if (matches('focusAddress', 'Ctrl+L')) {
+        event.preventDefault();
+        setFocused(true);
+        inputRef.current?.focus();
+        inputRef.current?.select();
+      } else if (matches('commandPalette', 'Ctrl+K')) {
+        event.preventDefault();
+        setPalette(true);
+      } else if (matches('newTab', 'Ctrl+T')) {
+        event.preventDefault();
+        bridge.dispatch({ type: 'createTab' });
+      } else if (matches('closeTab', 'Ctrl+W')) {
+        event.preventDefault();
+        const active = state?.tabs.find((tab) => tab.active) ?? state?.tabs[0];
+        if (active) bridge.dispatch({ type: 'closeTab', id: active.id });
       }
     };
     window.addEventListener('keydown', onKey);
@@ -214,7 +251,9 @@ export function BrowserShell({ bridge }: { bridge: BrowserBridge }) {
   const chrome = new URLSearchParams(window.location.search).get('chrome');
   if (chrome === 'sidebar') return <SidebarChrome state={state} bridge={bridge} />;
   if (chrome === 'toolbar') return <ToolbarChrome state={state} bridge={bridge} />;
-  if (chrome === 'settings') return <SettingsChrome state={state} bridge={bridge} />;
+  if (chrome === 'settings' || (!chrome && state.settingsOpen)) return state.panelPage === 'settings' || !state.panelPage
+    ? <SettingsChrome state={state} bridge={bridge} />
+    : <PagePanel state={state} bridge={bridge} />;
   const active = state.tabs.find((tab) => tab.active) ?? state.tabs[0];
   const visibleTabs = state.tabs.filter((tab) => tab.workspaceId === state.activeWorkspaceId);
   const submit = () => {
@@ -232,7 +271,7 @@ export function BrowserShell({ bridge }: { bridge: BrowserBridge }) {
     >
       <aside className={`sidebar ${state.sidebarCollapsed ? 'collapsed' : ''}`}>
         <div className="brand">
-          <Icon as={Sparkles} />
+          <Icon as={Route} />
           <span>Lumen</span>
           <IconButton
             className="rail-toggle"
@@ -271,12 +310,12 @@ export function BrowserShell({ bridge }: { bridge: BrowserBridge }) {
             {state.workspaces.find((workspace) => workspace.id === state.activeWorkspaceId)?.name}
             <Icon as={Ellipsis} size="sm" />
           </Button>
-          <Button variant="ghost" className="footer-action">
+          <Button variant="ghost" className="footer-action" onClick={() => bridge.dispatch({ type: 'openDownloads' })}>
             <Icon as={Download} size="sm" />
             <span>Downloads</span>
             {state.downloads.length > 0 ? <b>1</b> : null}
           </Button>
-          <Button variant="ghost" className="footer-action" onClick={() => setSettings(true)}>
+          <Button variant="ghost" className="footer-action" onClick={() => bridge.dispatch({ type: 'openSettings' })}>
             <Icon as={Settings} size="sm" />
             <span>Settings</span>
           </Button>
@@ -365,7 +404,6 @@ export function BrowserShell({ bridge }: { bridge: BrowserBridge }) {
           onNewTab={() => { bridge.dispatch({ type: 'createTab' }); setPalette(false); }}
         />
       ) : null}
-      {settings ? <SettingsModal state={state} bridge={bridge} onClose={() => setSettings(false)} /> : null}
     </div>
   );
 }
@@ -440,18 +478,152 @@ function SidebarChrome({ state, bridge }: { state: BrowserState; bridge: Browser
           </section>
         ))}
       </div>
-      {state.downloads.length > 0 ? (
-        <Button variant="ghost" className="footer-action" onClick={() => bridge.dispatch({ type: 'openDownloads' })}>
-          <Icon as={Download} size="sm" />
-          <span>Downloads</span>
-          <b>{state.downloads.filter((item) => item.status === 'downloading').length || state.downloads.length}</b>
-        </Button>
-      ) : null}
+      <Button variant="ghost" className="footer-action" onClick={() => bridge.dispatch({ type: 'openDownloads' })}>
+        <Icon as={Download} size="sm" />
+        <span>Downloads</span>
+        {state.downloads.length > 0 ? <b>{state.downloads.filter((item) => item.status === 'downloading').length || state.downloads.length}</b> : null}
+      </Button>
+    </div>
+  );
+}
+
+const browserPages = [
+  ['settings', 'Settings', 'openSettings'], ['downloads', 'Downloads', 'openDownloads'],
+  ['privacy', 'Privacy & Security', 'openPrivacy'], ['history', 'History', 'openHistory'],
+  ['bookmarks', 'Bookmarks', 'openBookmarks'],
+] as const;
+
+function PageNavigation({ page, bridge }: { page: NonNullable<BrowserState['panelPage']>; bridge: BrowserBridge }) {
+  return <nav className="page-navigation" aria-label="Browser pages">
+    {browserPages.map(([id, label, type]) => <Button key={id} variant={id === page ? 'secondary' : 'ghost'} aria-current={id === page ? 'page' : undefined} onClick={() => bridge.dispatch({ type })}>{label}</Button>)}
+  </nav>;
+}
+
+function PagePanel({ state, bridge }: { state: BrowserState; bridge: BrowserBridge }) {
+  const [dataRange, setDataRange] = useState<'hour' | 'day' | 'week' | 'month' | 'all'>('all');
+  const [downloadDirectory, setDownloadDirectory] = useState(state.downloadsDirectory ?? '');
+  const bookmarkFile = useRef<HTMLInputElement>(null);
+  useEffect(() => setDownloadDirectory(state.downloadsDirectory ?? ''), [state.downloadsDirectory]);
+  const page = state.panelPage ?? 'downloads';
+  const heading = browserPages.find(([id]) => id === page)?.[1] ?? 'Downloads';
+  const openUrl = (url: string) => bridge.dispatch({ type: 'createTab', url });
+  const exportBookmarks = () => {
+    const blob = new Blob([JSON.stringify(state.bookmarks ?? [], null, 2)], { type: 'application/json' });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = 'lumen-bookmarks.json';
+    link.click();
+    URL.revokeObjectURL(link.href);
+  };
+  const exportBookmarksHtml = () => {
+    const escape = (value: string) => value.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+    const anchors = (state.bookmarks ?? []).map((item) => `<DT><A HREF="${escape(item.url)}">${escape(item.title)}</A>`).join('\n');
+    const blob = new Blob([`<!DOCTYPE NETSCAPE-Bookmark-file-1><META charset="utf-8"><TITLE>Bookmarks</TITLE><H1>Bookmarks</H1><DL><p>${anchors}</DL>`], { type: 'text/html' });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = 'lumen-bookmarks.html';
+    link.click();
+    URL.revokeObjectURL(link.href);
+  };
+  const importBookmarks = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file || file.size > 10_000_000) return;
+    try {
+      const contents = await file.text();
+      let rows: { title?: unknown; url?: unknown }[];
+      if (contents.trimStart().startsWith('<')) {
+        const document = new DOMParser().parseFromString(contents, 'text/html');
+        rows = [...document.querySelectorAll('a[href]')].map((anchor) => ({ title: anchor.textContent?.trim() || anchor.getAttribute('href'), url: anchor.getAttribute('href') }));
+      } else {
+        const parsed: unknown = JSON.parse(contents);
+        if (!Array.isArray(parsed)) return;
+        rows = parsed;
+      }
+      const items = rows.flatMap((row) => {
+        if (typeof row?.url !== 'string' || typeof row?.title !== 'string') return [];
+        try {
+          const url = new URL(row.url);
+          if (!['http:', 'https:'].includes(url.protocol) || row.title.length > 512) return [];
+          return [{ title: row.title, url: url.href, added_at: Date.now() }];
+        } catch { return []; }
+      });
+      bridge.dispatch({ type: 'importBookmarks', items });
+    } catch { /* Invalid bookmark export; keep current bookmarks intact. */ }
+  };
+  return (
+    <div className={shellClasses(state, `settings-page${state.minimalChrome ? ' top-flush' : ''}`)} style={shellStyle(state)}>
+      <div className="settings-content">
+        <div className="settings-page-heading">
+          <IconButton label="Return to browser" onClick={() => bridge.dispatch({ type: 'closeSettings' })}><Icon as={ChevronLeft} /></IconButton>
+          <div><span className="eyebrow">Browser tools</span><h1>{heading}</h1><p>Manage saved items and browser preferences.</p></div>
+        </div>
+        <PageNavigation page={page} bridge={bridge} />
+        {page === 'downloads' ? <section className="settings-section">
+          <div className="settings-card download-preferences">
+            <SettingsRow label="Save files to" description={state.downloadsDirectory || 'System Downloads folder'}>
+              <TextField aria-label="Download folder path" value={downloadDirectory} onChange={(event) => setDownloadDirectory(event.target.value)} onBlur={() => bridge.dispatch({ type: 'setPreference', key: 'downloadsDirectory', value: downloadDirectory })} placeholder="Use system default" />
+              <Button variant="secondary" onClick={() => bridge.dispatch({ type: 'chooseDownloadFolder' })}>Choose folder</Button>
+              <Button variant="secondary" onClick={() => bridge.dispatch({ type: 'openDownloadsFolder' })}>Open folder</Button>
+            </SettingsRow>
+            <SettingsRow label="Ask where to save each file" description="Choose a destination when a download starts.">
+              <Switch checked={!!state.askDownloadLocation} onChange={(enabled) => bridge.dispatch({ type: 'setPreference', key: 'askDownloadLocation', value: enabled })} label="Ask where to save each file" />
+            </SettingsRow>
+          </div>
+          <div className="settings-card">
+          {state.downloads.length ? state.downloads.map((item) => <SettingsRow key={item.id} label={item.name} description={item.error || item.bytes || item.status || ''}>
+            {item.status === 'downloading' && item.progress != null ? <div className="download-row-progress" role="progressbar" aria-label={`Downloading ${item.name}`} aria-valuenow={Math.round(item.progress * 100)} aria-valuemin={0} aria-valuemax={100}><span style={{ width: `${Math.round(item.progress * 100)}%` }} /></div> : null}
+            {item.status === 'downloading' ? <Button variant="secondary" onClick={() => bridge.dispatch({ type: 'cancelDownload', id: item.id })}>Cancel</Button> : null}
+            {item.status === 'failed' ? <Button variant="secondary" onClick={() => bridge.dispatch({ type: 'retryDownload', id: item.id })}>Retry</Button> : null}
+            {item.status === 'complete' ? <><Button variant="secondary" onClick={() => bridge.dispatch({ type: 'openDownloadedFile', id: item.id })}>Open</Button><Button variant="ghost" onClick={() => bridge.dispatch({ type: 'showDownloadFolder', id: item.id })}>Show in folder</Button></> : null}
+            {item.status !== 'downloading' ? <Button variant="ghost" onClick={() => bridge.dispatch({ type: 'dismissDownload', id: item.id })}>Dismiss</Button> : null}
+          </SettingsRow>) : <p className="settings-note">No downloads yet</p>}
+          </div>
+        </section> : null}
+        {page === 'privacy' ? <section className="settings-section"><h2>Privacy &amp; Security</h2><div className="settings-card">
+          <SettingsRow label="Tracking protection" description="Protection applies to eligible pages as they load."><Switch checked={!!state.protectionEnabled} onChange={(enabled) => bridge.dispatch({ type: 'setProtectionEnabled', enabled })} label="Tracking protection" /></SettingsRow>
+          {state.activeSite ? <SettingsRow label={`Protection exception for ${state.activeSite}`}><Switch checked={!!state.protectionExceptions?.includes(state.activeSite)} onChange={(enabled) => bridge.dispatch({ type: 'setSiteProtectionException', site: state.activeSite!, enabled })} label="Disable protection for this site" /></SettingsRow> : null}
+          {state.activeSite ? (['camera', 'microphone', 'location', 'notifications'] as const).map((permission) => {
+            const allowed = !!state.sitePermissions?.some((item) => item.site === state.activeSite && item.permission === permission && item.allowed);
+            const label = permission[0].toUpperCase() + permission.slice(1);
+            return <SettingsRow key={permission} label={label} description="Blocked by default unless allowed for this site.">
+              <Switch checked={allowed} onChange={(enabled) => bridge.dispatch({ type: 'setSitePermission', site: state.activeSite!, permission, allowed: enabled })} label={`${label} for ${state.activeSite}`} />
+            </SettingsRow>;
+          }) : null}
+          <SettingsRow label="Clear browsing data" description="Clear history, cookies, site storage, and cached files for a time range.">
+            <Picker label="Time range" value={dataRange} options={dataRangeOptions} onChange={setDataRange} />
+            <Button variant="secondary" onClick={() => bridge.dispatch({ type: 'clearBrowsingData', range: dataRange })}>Clear data</Button>
+          </SettingsRow>
+          <SettingsRow label="Site data" description="Inspect and clear stored data for websites."><Button variant="secondary" onClick={() => bridge.dispatch({ type: 'openSiteData' })}>Inspect site data</Button></SettingsRow>
+        </div></section> : null}
+        {page === 'history' ? <section className="settings-section"><div className="settings-card">
+          {state.history?.length ? <SettingsRow label="Clear browsing history"><Button variant="secondary" onClick={() => bridge.dispatch({ type: 'clearHistory' })}>Clear history</Button></SettingsRow> : null}
+          {(state.history ?? []).slice().reverse().map((item, i) => <SettingsRow key={`${item.visited_at}-${i}`} label={item.title || item.url} description={item.url}><Button variant="secondary" onClick={() => openUrl(item.url)}>Open</Button></SettingsRow>)}
+          {!state.history?.length ? <p className="settings-note">No recent pages</p> : null}
+        </div></section> : null}
+        {page === 'bookmarks' ? <section className="settings-section">
+          <div className="settings-card">
+            <SettingsRow label="Import or export bookmarks" description="Lumen bookmark JSON format.">
+              <input ref={bookmarkFile} type="file" accept="application/json,.json" hidden onChange={importBookmarks} />
+              <Button variant="secondary" onClick={() => bookmarkFile.current?.click()}>Import</Button>
+              <Button variant="secondary" onClick={exportBookmarks}>Export JSON</Button>
+              <Button variant="secondary" onClick={exportBookmarksHtml}>Export HTML</Button>
+            </SettingsRow>
+          </div>
+          <div className="settings-card">
+          {(state.bookmarks ?? []).map((item) => <SettingsRow key={item.url} label={item.title || item.url} description={item.url}><Button variant="secondary" onClick={() => openUrl(item.url)}>Open</Button><Button variant="ghost" onClick={() => bridge.dispatch({ type: 'removeBookmark', url: item.url })}>Remove</Button></SettingsRow>)}
+          {!state.bookmarks?.length ? <p className="settings-note">No bookmarks yet</p> : null}
+          </div>
+        </section> : null}
+      </div>
     </div>
   );
 }
 
 function SettingsChrome({ state, bridge }: { state: BrowserState; bridge: BrowserBridge }) {
+  const [shortcutSearch, setShortcutSearch] = useState('');
+  const [sessionName, setSessionName] = useState('');
+  const settingsFile = useRef<HTMLInputElement>(null);
   const currentProvider = state.searchProvider ?? DEFAULT_SEARCH_PROVIDER;
   const isPresetProvider = searchEngines.some((engine) => engine.url === currentProvider);
   const [customSearchEnabled, setCustomSearchEnabled] = useState(!isPresetProvider);
@@ -474,6 +646,32 @@ function SettingsChrome({ state, bridge }: { state: BrowserState; bridge: Browse
     return () => window.removeEventListener('keydown', onKey);
   }, [bridge]);
   const set = (key: string, value: string | number | boolean) => bridge.dispatch({ type: 'setPreference', key, value });
+  const portableSettings = {
+    theme: state.theme, accent: state.accent, density: state.density, textSize: state.textSize ?? 'default',
+    reduceMotion: !!state.reduceMotion, highContrast: !!state.highContrast, strongFocus: !!state.strongFocus, layout: state.layout,
+    sidebarSide: state.sidebarSide, restoreTabs: state.restoreTabs ?? true, searchProvider: currentProvider,
+  };
+  const exportSettings = () => {
+    const blob = new Blob([JSON.stringify({ format: 'lumen-settings', version: 1, settings: portableSettings }, null, 2)], { type: 'application/json' });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = 'lumen-settings.json';
+    link.click();
+    URL.revokeObjectURL(link.href);
+  };
+  const importSettings = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file || file.size > 1_000_000) return;
+    try {
+      const imported = JSON.parse(await file.text());
+      if (imported?.format !== 'lumen-settings' || imported?.version !== 1 || !imported.settings || typeof imported.settings !== 'object') return;
+      const allowed = new Set(Object.keys(portableSettings));
+      for (const [key, value] of Object.entries(imported.settings)) {
+        if (allowed.has(key) && ['string', 'number', 'boolean'].includes(typeof value)) set(key, value as string | number | boolean);
+      }
+    } catch { /* Invalid settings file; retain current preferences. */ }
+  };
   const isCustomSearch = customSearchEnabled || !isPresetProvider;
   const roundedCorners = !!(
     (state.cornerTopLeft ?? true)
@@ -493,6 +691,47 @@ function SettingsChrome({ state, bridge }: { state: BrowserState; bridge: Browse
       icon: <Icon as={Search} size="sm" />,
     },
   ];
+const gestureActionOptions = [
+  { value: 'none', label: 'Off' },
+  { value: 'back', label: 'Go back' },
+  { value: 'forward', label: 'Go forward' },
+  { value: 'reload', label: 'Reload page' },
+  { value: 'newTab', label: 'New tab' },
+  { value: 'closeTab', label: 'Close tab' },
+  { value: 'restoreClosedTab', label: 'Restore closed tab' },
+];
+
+function matchesShortcut(event: KeyboardEvent, shortcut: string | undefined, fallback: string) {
+  const key = shortcut || fallback;
+  const modifiers = [
+    event.ctrlKey || event.metaKey ? 'Ctrl' : '',
+    event.altKey ? 'Alt' : '',
+    event.shiftKey ? 'Shift' : '',
+  ].filter(Boolean);
+  const pressed = event.key.length === 1 ? event.key.toUpperCase() : event.key;
+  return [...modifiers, pressed].join('+').toLowerCase() === key.toLowerCase();
+}
+
+function ShortcutRecorder({ label, value, onChange }: { label: string; value: string; onChange: (shortcut: string) => void }) {
+  const [recording, setRecording] = useState(false);
+  return <TextField
+    aria-label={label}
+    readOnly
+    value={recording ? 'Press a shortcut' : value}
+    onFocus={() => setRecording(true)}
+    onBlur={() => setRecording(false)}
+    onKeyDown={(event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.key === 'Escape') { setRecording(false); event.currentTarget.blur(); return; }
+      if (!(event.ctrlKey || event.metaKey || event.altKey) || event.key.length !== 1) return;
+      const parts = [event.ctrlKey || event.metaKey ? 'Ctrl' : '', event.altKey ? 'Alt' : '', event.shiftKey ? 'Shift' : '', event.key.toUpperCase()].filter(Boolean);
+      onChange(parts.join('+'));
+      setRecording(false);
+      event.currentTarget.blur();
+    }}
+  />;
+}
   const applyCustomProvider = () => {
     if (!isCustomSearch) return;
     const trimmed = customProvider.trim();
@@ -504,9 +743,12 @@ function SettingsChrome({ state, bridge }: { state: BrowserState; bridge: Browse
   };
   const reset = () => {
     set('theme', 'system');
-    set('accent', '#6366F1');
+    set('accent', '#A65A3A');
     set('density', 'comfortable');
     set('textSize', 'default');
+    set('reduceMotion', false);
+    set('highContrast', false);
+    set('strongFocus', false);
     setCustomSearchEnabled(false);
     set('searchProvider', DEFAULT_SEARCH_PROVIDER);
     set('layout', 'vertical');
@@ -537,13 +779,24 @@ function SettingsChrome({ state, bridge }: { state: BrowserState; bridge: Browse
             <Icon as={ChevronLeft} />
           </IconButton>
           <div>
-            <span className="eyebrow">Lumen</span>
+            <span className="eyebrow">Browser preferences</span>
             <h1>Settings</h1>
-            <p>Lumen preferences. Websites keep their own colors.</p>
+            <p>Set up how Lumen looks and behaves. Websites keep their own appearance.</p>
           </div>
         </div>
 
-        <section className="settings-section">
+        <PageNavigation page="settings" bridge={bridge} />
+
+        <div className="settings-layout">
+          <nav className="settings-categories" aria-label="Settings categories">
+            {['appearance', 'startup', 'import-export', 'home-page', 'search', 'tabs', 'sidebar', 'privacy', 'keyboard', 'accessibility'].map((id) => {
+              const label = id === 'home-page' ? 'Home page' : id === 'privacy' ? 'Privacy & security' : id === 'import-export' ? 'Import & export' : id[0].toUpperCase() + id.slice(1);
+              return <a key={id} href={`#${id}`}>{label}</a>;
+            })}
+          </nav>
+          <div className="settings-sections">
+
+        <section className="settings-section" id="appearance">
           <h2>Appearance</h2>
           <div className="settings-card">
             <SettingsRow label="Theme" description="Applied to Lumen immediately.">
@@ -572,16 +825,38 @@ function SettingsChrome({ state, bridge }: { state: BrowserState; bridge: Browse
           </div>
         </section>
 
-        <section className="settings-section">
+        <section className="settings-section" id="startup">
           <h2>Startup</h2>
           <div className="settings-card">
-            <SettingsRow label="Reopen tabs on restart" description="Restores your previous session tabs on launch. When off, opens the default home page.">
-              <Switch checked={state.restoreTabs ?? true} onChange={(value) => set('restoreTabs', value)} label="Reopen tabs on restart" />
+            <SettingsRow label="When Lumen starts" description="Choose whether to restore your previous browsing session or start at the home page.">
+              <SegmentedControl label="Startup page" value={(state.restoreTabs ?? true) ? 'restore' : 'home'} options={startupOptions} onChange={(value) => set('restoreTabs', value === 'restore')} />
+            </SettingsRow>
+            <SettingsRow label="Save this session" description="Store the current tabs, groups, and pinned state under a name.">
+              <TextField aria-label="Session name" value={sessionName} onChange={(event) => setSessionName(event.target.value)} placeholder="Name this session" maxLength={40} />
+              <Button variant="secondary" disabled={!sessionName.trim()} onClick={() => { bridge.dispatch({ type: 'saveNamedSession', name: sessionName.trim() }); setSessionName(''); }}>Save</Button>
+            </SettingsRow>
+            {(state.namedSessions ?? []).map((session) => <SettingsRow key={session.name} label={session.name} description={`${session.tabs.length} tabs`}>
+              <Button variant="secondary" onClick={() => bridge.dispatch({ type: 'restoreNamedSession', name: session.name })}>Restore</Button>
+              <Button variant="ghost" onClick={() => bridge.dispatch({ type: 'deleteNamedSession', name: session.name })}>Delete</Button>
+            </SettingsRow>)}
+          </div>
+        </section>
+
+        <section className="settings-section" id="import-export">
+          <h2>Import and export</h2>
+          <div className="settings-card">
+            <SettingsRow label="Browser settings" description="Move appearance, layout, startup, and search preferences between Lumen profiles.">
+              <input ref={settingsFile} type="file" accept="application/json,.json" hidden onChange={importSettings} />
+              <Button variant="secondary" onClick={() => settingsFile.current?.click()}>Import settings</Button>
+              <Button variant="secondary" onClick={exportSettings}>Export settings</Button>
+            </SettingsRow>
+            <SettingsRow label="Bookmarks" description="Import or export in JSON and browser bookmark HTML formats.">
+              <Button variant="secondary" onClick={() => bridge.dispatch({ type: 'openBookmarks' })}>Manage bookmarks</Button>
             </SettingsRow>
           </div>
         </section>
 
-        <section className="settings-section">
+        <section className="settings-section" id="home-page">
           <h2>Home page</h2>
           <div className="settings-card">
             <SettingsRow label="Favourites" description="Pinned bookmarks on the home page (bottom-left on hover).">
@@ -673,7 +948,7 @@ function SettingsChrome({ state, bridge }: { state: BrowserState; bridge: Browse
           </div>
         </section>
 
-        <section className="settings-section">
+        <section className="settings-section" id="search">
           <h2>Search</h2>
           <div className="settings-card">
             <SettingsRow label="Search engine" description="Used when searching directly from the address bar.">
@@ -719,11 +994,14 @@ function SettingsChrome({ state, bridge }: { state: BrowserState; bridge: Browse
           </div>
         </section>
 
-        <section className="settings-section">
+        <section className="settings-section" id="tabs">
           <h2>Tabs</h2>
           <div className="settings-card">
             <SettingsRow label="Tab layout" description="Sidebar shows full titles; compact collapses the sidebar to icons.">
               <SegmentedControl label="Tab layout" value={state.layout} options={layoutOptions} onChange={(value) => set('layout', value)} />
+            </SettingsRow>
+            <SettingsRow label="Recently closed tabs" description="Reopen the last closed tab, including its pinned and grouped state.">
+              <Button variant="secondary" disabled={!state.recentlyClosedCount} onClick={() => bridge.dispatch({ type: 'restoreClosedTab' })}>Restore tab</Button>
             </SettingsRow>
             <SettingsRow label="Sidebar position">
               <SegmentedControl label="Sidebar position" value={state.sidebarSide} options={sideOptions} onChange={(value) => set('sidebarSide', value)} />
@@ -731,7 +1009,7 @@ function SettingsChrome({ state, bridge }: { state: BrowserState; bridge: Browse
           </div>
         </section>
 
-        <section className="settings-section">
+        <section className="settings-section" id="sidebar">
           <h2>Sidebar</h2>
           <div className="settings-card">
             <SettingsRow label="Minimal Lumen" description="Hides the sidebar and address bar. Hover the window edge to reveal them.">
@@ -760,7 +1038,7 @@ function SettingsChrome({ state, bridge }: { state: BrowserState; bridge: Browse
           </div>
         </section>
 
-        <section className="settings-section">
+        <section className="settings-section" id="privacy">
           <h2>Privacy</h2>
           <div className="settings-card">
             <SettingsRow label="Tracking protection">
@@ -772,8 +1050,46 @@ function SettingsChrome({ state, bridge }: { state: BrowserState; bridge: Browse
           </div>
         </section>
 
-        <p className="settings-note">Translucency applies to Lumen. Background blur is controlled by the compositor and may not be available.</p>
+        <section className="settings-section" id="keyboard">
+          <h2>Keyboard shortcuts</h2>
+          <div className="settings-card">
+            <SettingsRow label="Find a shortcut" description="Focus a shortcut field to record a new key combination.">
+              <TextField aria-label="Search keyboard shortcuts" placeholder="Search shortcuts" value={shortcutSearch} onChange={(event) => setShortcutSearch(event.target.value)} />
+            </SettingsRow>
+            {keyboardShortcutRows.filter(([, label]) => label.toLowerCase().includes(shortcutSearch.toLowerCase())).map(([key, label, fallback]) => {
+              const prefKey = `shortcut${key[0].toUpperCase()}${key.slice(1)}`;
+              return <SettingsRow key={key} label={label} description="Use Ctrl or Alt with a key.">
+                <ShortcutRecorder label={`${label} shortcut`} value={state.keyboardShortcuts?.[key] ?? fallback} onChange={(value) => set(prefKey, value)} />
+              </SettingsRow>;
+            })}
+          </div>
+        </section>
+
+        <section className="settings-section" id="accessibility">
+          <h2>Accessibility</h2>
+          <div className="settings-card">
+            <SettingsRow label="Reduce interface motion" description="Limit transitions and animated interface movement.">
+              <Switch checked={!!state.reduceMotion} onChange={(value) => set('reduceMotion', value)} label="Reduce interface motion" />
+            </SettingsRow>
+            <SettingsRow label="Increase interface contrast" description="Strengthen text and control boundaries across Lumen.">
+              <Switch checked={!!state.highContrast} onChange={(value) => set('highContrast', value)} label="Increase interface contrast" />
+            </SettingsRow>
+            <SettingsRow label="Clear keyboard focus" description="Add a stronger outline to the control reached by keyboard.">
+              <Switch checked={!!state.strongFocus} onChange={(value) => set('strongFocus', value)} label="Clear keyboard focus" />
+            </SettingsRow>
+            {(['left', 'right', 'up', 'down'] as const).map((direction) => {
+              const key = `gesture${direction[0].toUpperCase()}${direction.slice(1)}`;
+              return <SettingsRow key={direction} label={`${direction[0].toUpperCase()}${direction.slice(1)} gesture`} description="Trackpad swipe or right-button drag.">
+                <Picker label={`${direction} gesture`} value={state.gestures?.[direction] ?? 'none'} options={gestureActionOptions} onChange={(value) => set(key, value)} />
+              </SettingsRow>;
+            })}
+          </div>
+        </section>
+
+        <p className="settings-note">Background blur depends on compositor support.</p>
         <Button variant="secondary" className="settings-reset" onClick={reset}>Restore appearance defaults</Button>
+          </div>
+        </div>
       </div>
     </div>
   );
@@ -931,7 +1247,7 @@ function faviconSeed(host: string): number {
 
 function TabFavicon({ tab }: { tab: BrowserTab }) {
   if (tab.url.startsWith('lumen://settings')) return <Icon as={Settings} size="xs" />;
-  if (tab.url.startsWith('lumen://home')) return <Icon as={Sparkles} size="xs" />;
+  if (tab.url.startsWith('lumen://home')) return <Icon as={Compass} size="xs" />;
   if (tab.faviconDataUrl) return <img src={tab.faviconDataUrl} alt="" />;
   let host = '';
   try { host = new URL(tab.url).hostname.replace(/^www\./, ''); } catch { /* local page */ }
@@ -1080,52 +1396,6 @@ function CommandPalette({ tabs, query, setQuery, onClose, onActivate, onNewTab }
       <MenuLabel>Actions</MenuLabel>
       <ListRow icon={<Icon as={Plus} size="sm" />} title="New tab" trailing={<kbd className="ui-kbd">Ctrl T</kbd>} onClick={onNewTab} />
       <ListRow icon={<Icon as={LayoutPanelLeft} size="sm" />} title="Toggle split view" onClick={onClose} />
-    </Modal>
-  );
-}
-
-function SettingsModal({ state, bridge, onClose }: { state: BrowserState; bridge: BrowserBridge; onClose: () => void }) {
-  return (
-    <Modal label="Appearance and behavior settings" onClose={onClose} width={680}>
-      <div className="ui-modal__header">
-        <div>
-          <span className="ui-modal__eyebrow">Lumen preferences</span>
-          <h2 className="ui-modal__title">Appearance &amp; behavior</h2>
-        </div>
-        <IconButton label="Close settings" onClick={onClose}>
-          <Icon as={X} />
-        </IconButton>
-      </div>
-      <SettingsRow label="Theme" description="Applied to Lumen immediately.">
-        <SegmentedControl
-          label="Theme"
-          value={state.theme}
-          options={themeOptions}
-          onChange={(value) => bridge.dispatch({ type: 'setPreference', key: 'theme', value })}
-        />
-      </SettingsRow>
-      <SettingsRow label="Layout" description="Choose how tabs and tools are arranged.">
-        <SegmentedControl
-          label="Layout"
-          value={state.layout}
-          options={layoutOptions}
-          onChange={(value) => bridge.dispatch({ type: 'setPreference', key: 'layout', value })}
-        />
-      </SettingsRow>
-      <SettingsRow label="Density" description="Compact rows leave more room for the page.">
-        <SegmentedControl
-          label="Density"
-          value={state.density}
-          options={densityOptions}
-          onChange={(value) => bridge.dispatch({ type: 'setPreference', key: 'density', value })}
-        />
-      </SettingsRow>
-      <SettingsRow label="Tracking protection" description="Engine-backed per-site policy.">
-        <span className="settings-value"><Icon as={ShieldCheck} size="sm" /> Active · {state.engine.trackerCount ?? 'Unavailable'} blocked</span>
-      </SettingsRow>
-      <SettingsRow label="Memory saver" description="Automatic reclaim remains opt-in.">
-        <span className="mono">Off by default</span>
-      </SettingsRow>
     </Modal>
   );
 }

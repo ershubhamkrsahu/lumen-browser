@@ -36,6 +36,32 @@ pub struct Preferences {
     #[serde(default = "default_text_size")]
     pub text_size: String,
     #[serde(default)]
+    pub reduce_motion: bool,
+    #[serde(default)]
+    pub high_contrast: bool,
+    #[serde(default)]
+    pub strong_focus: bool,
+    #[serde(default = "default_gesture_action")]
+    pub gesture_left: String,
+    #[serde(default = "default_gesture_action")]
+    pub gesture_right: String,
+    #[serde(default = "default_gesture_action")]
+    pub gesture_up: String,
+    #[serde(default = "default_gesture_action")]
+    pub gesture_down: String,
+    #[serde(default)]
+    pub downloads_directory: String,
+    #[serde(default)]
+    pub ask_download_location: bool,
+    #[serde(default = "default_shortcut_focus")]
+    pub shortcut_focus_address: String,
+    #[serde(default = "default_shortcut_palette")]
+    pub shortcut_command_palette: String,
+    #[serde(default = "default_shortcut_new_tab")]
+    pub shortcut_new_tab: String,
+    #[serde(default = "default_shortcut_close_tab")]
+    pub shortcut_close_tab: String,
+    #[serde(default)]
     pub minimal_chrome: bool,
     #[serde(default = "default_corner_radius")]
     pub corner_radius: u16,
@@ -69,7 +95,7 @@ fn default_theme() -> String {
     "system".into()
 }
 fn default_accent() -> String {
-    "#6366F1".into()
+    "#A65A3A".into()
 }
 fn default_layout() -> String {
     "vertical".into()
@@ -83,6 +109,13 @@ fn default_density() -> String {
 fn default_text_size() -> String {
     "default".into()
 }
+fn default_gesture_action() -> String {
+    "none".into()
+}
+fn default_shortcut_focus() -> String { "Ctrl+L".into() }
+fn default_shortcut_palette() -> String { "Ctrl+K".into() }
+fn default_shortcut_new_tab() -> String { "Ctrl+T".into() }
+fn default_shortcut_close_tab() -> String { "Ctrl+W".into() }
 fn default_sidebar_width() -> u16 {
     240
 }
@@ -125,6 +158,19 @@ impl Default for Preferences {
             transparency: false,
             density: default_density(),
             text_size: default_text_size(),
+            reduce_motion: false,
+            high_contrast: false,
+            strong_focus: false,
+            gesture_left: default_gesture_action(),
+            gesture_right: default_gesture_action(),
+            gesture_up: default_gesture_action(),
+            gesture_down: default_gesture_action(),
+            downloads_directory: String::new(),
+            ask_download_location: false,
+            shortcut_focus_address: default_shortcut_focus(),
+            shortcut_command_palette: default_shortcut_palette(),
+            shortcut_new_tab: default_shortcut_new_tab(),
+            shortcut_close_tab: default_shortcut_close_tab(),
             minimal_chrome: false,
             corner_radius: default_corner_radius(),
             corner_top_left: default_corner_top_left(),
@@ -168,6 +214,10 @@ pub struct PersistentData {
     pub preferences: Preferences,
     #[serde(default)]
     pub recently_closed: Vec<ClosedTabEntry>,
+    #[serde(default)]
+    pub named_sessions: Vec<NamedSession>,
+    #[serde(default)]
+    pub site_permissions: Vec<SitePermission>,
 }
 
 fn default_search_provider() -> String {
@@ -183,6 +233,8 @@ impl PersistentData {
             search_provider: default_search_provider(),
             preferences: Preferences::default(),
             recently_closed: Vec::new(),
+            named_sessions: Vec::new(),
+            site_permissions: Vec::new(),
         }
     }
 }
@@ -195,6 +247,19 @@ pub struct ClosedTabEntry {
     pub pinned: bool,
     #[serde(default)]
     pub group: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NamedSession {
+    pub name: String,
+    pub tabs: Vec<ClosedTabEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SitePermission {
+    pub site: String,
+    pub permission: String,
+    pub allowed: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

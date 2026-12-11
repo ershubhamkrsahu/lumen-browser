@@ -1,4 +1,5 @@
 use serde::Deserialize;
+use crate::Bookmark;
 
 /// Commands accepted from the trusted React shell. Page content is never
 /// allowed to enter this parser: callers must check the `lumen-shell:` origin.
@@ -50,6 +51,23 @@ pub enum BrowserCommand {
     OpenMenu,
     CloseSettings,
     OpenDownloads,
+    OpenDownloadsFolder,
+    ChooseDownloadFolder,
+    OpenPrivacy,
+    OpenHistory,
+    OpenBookmarks,
+    RestoreClosedTab,
+    SetSitePermission { site: String, permission: String, allowed: bool },
+    SaveNamedSession { name: String },
+    RestoreNamedSession { name: String },
+    DeleteNamedSession { name: String },
+    ClearHistory,
+    ClearBrowsingData { range: String },
+    RemoveBookmark { url: String },
+    ImportBookmarks { items: Vec<Bookmark> },
+    SetProtectionEnabled { enabled: bool },
+    SetSiteProtectionException { site: String, enabled: bool },
+    OpenSiteData,
     CancelDownload {
         #[serde(deserialize_with = "tab_id")]
         id: u64,

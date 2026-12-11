@@ -1,7 +1,7 @@
 import type { CSSProperties } from 'react';
 
 const PRESETS = [
-  ['#6366F1', 'Indigo'],
+  ['#A65A3A', 'Copper'],
   ['#10B981', 'Emerald'],
   ['#F59E0B', 'Amber'],
   ['#F43F5E', 'Rose'],

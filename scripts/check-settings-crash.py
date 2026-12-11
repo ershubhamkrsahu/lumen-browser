@@ -22,7 +22,7 @@ def wait_until(check, label, seconds=15):
     raise AssertionError(f'timed out waiting for {label}')
 
 
-def run_case(tab_count):
+def run_case(tab_count, minimal_chrome):
     home = Path(tempfile.mkdtemp(prefix=f'lumen-settings-{tab_count}-'))
     state = home / '.local/state/lumen-browser/lumen-browser-state.json'
     state.parent.mkdir(parents=True)
@@ -32,7 +32,8 @@ def run_case(tab_count):
                                              'tabs': tabs}, 'preferences': {
         'layout': 'vertical', 'sidebar_side': 'left', 'sidebar_width': 180,
         'sidebar_collapsed_width': 36, 'sidebar_collapsed': True,
-        'sidebar_hover': True, 'transparency': True}}))
+        'sidebar_hover': True, 'transparency': True,
+        'minimal_chrome': minimal_chrome}}))
     env = os.environ.copy()
     env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / 'config'),
                XDG_DATA_HOME=str(home / 'data'),
@@ -95,7 +96,8 @@ def run_case(tab_count):
             assert len(saved_tabs) == tab_count and all(tab['url'] == PAGE for tab in saved_tabs)
             text = log_path.read_text()
             assert 'panicked at' not in text and 'fatal error' not in text.lower(), text[-3000:]
-            print(f'PASS: {tab_count} tab(s), menu and 5 command cycles, pid {pid}')
+            print(f'PASS: {tab_count} tab(s), minimal_chrome={minimal_chrome}, '
+                  f'menu and 5 command cycles, pid {pid}')
         finally:
             if pid and Path(f'/proc/{pid}').exists():
                 os.kill(pid, signal.SIGTERM)
@@ -103,5 +105,6 @@ def run_case(tab_count):
             print(f'evidence: {home}')
 
 
-for count in (1, 3):
-    run_case(count)
+for minimal_chrome in (False, True):
+    for count in (1, 3):
+        run_case(count, minimal_chrome)

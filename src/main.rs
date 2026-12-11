@@ -6,7 +6,7 @@ mod bridge;
 mod layout_probe;
 use lumen_browser::{
     assign_tab_group, choose_lru_victim, incomplete_download_error, normalize_address,
-    save_data_atomic, Bookmark, ClosedTabEntry, HistoryEntry, PersistentData, Preferences,
+    save_data_atomic, Bookmark, ClosedTabEntry, HistoryEntry, NamedSession, PersistentData, Preferences, SitePermission,
     SessionState, TabResidency, TabState,
 };
 use std::{
@@ -27,8 +27,10 @@ use tao::{
 };
 use webkit2gtk::glib::{self, translate::ToGlibPtr};
 use webkit2gtk::{
-    DownloadExt, FindControllerExt, HitTestResultExt, PermissionRequestExt, URIRequestExt,
-    URIResponseExt, UserContentManagerExt, WebContextExt, WebViewExt, WebsiteDataManagerExt,
+    DownloadExt, FindControllerExt, GeolocationPermissionRequest, HitTestResultExt,
+    NotificationPermissionRequest, PermissionRequestExt, URIRequestExt, URIResponseExt,
+    UserContentManagerExt, UserMediaPermissionRequest, UserMediaPermissionRequestExt,
+    WebContextExt, WebViewExt, WebsiteDataManagerExt,
     WebsiteDataManagerExtManual, WebsiteDataTypes,
 };
 use webkit2gtk_sys as webkit_ffi;
@@ -59,6 +61,8 @@ struct Browser {
     bookmarks: Vec<Bookmark>,
     history: Vec<HistoryEntry>,
     closed_tabs: Vec<ClosedTabEntry>,
+    named_sessions: Vec<NamedSession>,
+    site_permissions: Vec<SitePermission>,
     search_provider: String,
     private_mode: bool,
     protection_enabled: bool,
@@ -70,6 +74,7 @@ struct Browser {
     loading_bar: Option<gtk::ProgressBar>,
     hovered_link: Option<gtk::Label>,
     settings_open: bool,
+    panel_page: String,
     settings_return_tab: Option<u64>,
     chrome_focused: bool,
     chrome_popup_open: bool,
@@ -370,6 +375,8 @@ fn main() -> wry::Result<()> {
         bookmarks: data.bookmarks,
         history: data.history,
         closed_tabs: data.recently_closed,
+        named_sessions: data.named_sessions,
+        site_permissions: data.site_permissions,
         search_provider: data.search_provider,
         private_mode: std::env::var_os("LUMEN_PRIVATE").is_some(),
         protection_enabled: true,
@@ -381,6 +388,7 @@ fn main() -> wry::Result<()> {
         loading_bar: None,
         hovered_link: None,
         settings_open: false,
+        panel_page: "settings".into(),
         settings_return_tab: None,
         chrome_focused: false,
         chrome_popup_open: false,
@@ -444,24 +452,29 @@ fn main() -> wry::Result<()> {
     let react_for_shortcuts = react_chrome;
     window.gtk_window().connect_key_press_event(move |_, event| {
         if let Some(chrome) = react_for_shortcuts.as_ref() {
-            let state = event.state();
-            let key = event
-                .keyval()
-                .name()
-                .map(|name| name.to_ascii_lowercase())
-                .unwrap_or_default();
-            if state.contains(gtk::gdk::ModifierType::CONTROL_MASK) && key == "l" {
+            let (focus_shortcut, palette_shortcut) = {
+                let app = browser_for_shortcuts.borrow();
+                (app.preferences.shortcut_focus_address.clone(), app.preferences.shortcut_command_palette.clone())
+            };
+            if native_shortcut_matches(event, &palette_shortcut) {
+                if let Some(shell) = chrome.views.borrow().first() {
+                    let _ = shell.evaluate_script("window.__lumenOpenPalette?.()");
+                }
+                return gtk::glib::Propagation::Stop;
+            }
+            if native_shortcut_matches(event, &focus_shortcut) {
                 eprintln!("REACT_SHORTCUT ctrl+l");
-                {
+                let (toolbar_host, top_sensor) = {
                     let mut app = browser_for_shortcuts.borrow_mut();
                     app.chrome_focused = true;
                     app.toolbar_revealed = true;
-                    if let Some(host) = app.toolbar_host.as_ref() {
-                        host.show_all();
-                    }
-                    if let Some(sensor) = app.top_sensor.as_ref() {
-                        sensor.hide();
-                    }
+                    (app.toolbar_host.clone(), app.top_sensor.clone())
+                };
+                if let Some(host) = toolbar_host {
+                    host.show_all();
+                }
+                if let Some(sensor) = top_sensor {
+                    sensor.hide();
                 }
                 broadcast_shell_state(&browser_for_shortcuts, &chrome.views);
                 if let Some(toolbar) = chrome.views.borrow().first() {
@@ -490,48 +503,75 @@ fn main() -> wry::Result<()> {
     root.show_all();
     // `show_all` also reveals every WebView packed into the shared page box.
     // Reapply the active-tab visibility after GTK has realized the tree.
-    let active_tab = browser.borrow().active_id;
-    for tab in &browser.borrow().tabs {
-        if let Some(view) = tab.view.as_ref() {
-            let _ = view.set_visible(Some(tab.id) == active_tab);
-        }
+    let (active_tab, tab_views) = {
+        let app = browser.borrow();
+        (
+            app.active_id,
+            app.tabs
+                .iter()
+                .filter_map(|tab| {
+                    tab.view
+                        .as_ref()
+                        .map(|view| (tab.id, view.webview().clone()))
+                })
+                .collect::<Vec<_>>(),
+        )
+    };
+    for (id, view) in tab_views {
+        let _ = view.set_visible(Some(id) == active_tab);
     }
-    if let Some(host) = browser.borrow().settings_host.as_ref() {
+    let (settings_host, hovered_link, find_ui) = {
+        let app = browser.borrow();
+        (
+            app.settings_host.clone(),
+            app.hovered_link.clone(),
+            app.find_ui.clone(),
+        )
+    };
+    if let Some(host) = settings_host {
         host.hide();
     }
-    if let Some(link) = browser.borrow().hovered_link.as_ref() {
+    if let Some(link) = hovered_link {
         link.hide();
     }
     update_loading_overlay(&browser);
-    if let Some(find) = browser.borrow().find_ui.as_ref() {
+    if let Some(find) = find_ui {
         find.host.hide();
     }
     {
-        let app = browser.borrow();
-        let minimal = app.preferences.minimal_chrome;
+        let (minimal, toolbar_host, top_sensor, sidebar_host, side_sensor) = {
+            let app = browser.borrow();
+            (
+                app.preferences.minimal_chrome,
+                app.toolbar_host.clone(),
+                app.top_sensor.clone(),
+                app.sidebar_host.clone(),
+                app.side_sensor.clone(),
+            )
+        };
         let auto_toolbar = minimal;
-        if let Some(host) = app.toolbar_host.as_ref() {
+        if let Some(host) = toolbar_host {
             if auto_toolbar {
                 host.hide();
             } else {
                 host.show_all();
             }
         }
-        if let Some(sensor) = app.top_sensor.as_ref() {
+        if let Some(sensor) = top_sensor {
             if auto_toolbar {
                 sensor.show();
             } else {
                 sensor.hide();
             }
         }
-        if let Some(host) = app.sidebar_host.as_ref() {
+        if let Some(host) = sidebar_host {
             if minimal {
                 host.hide();
             } else {
                 host.show_all();
             }
         }
-        if let Some(sensor) = app.side_sensor.as_ref() {
+        if let Some(sensor) = side_sensor {
             if minimal {
                 sensor.show();
             } else {
@@ -1120,22 +1160,39 @@ fn handle_shortcut(
     event: &gtk::gdk::EventKey,
 ) -> gtk::glib::Propagation {
     let state = event.state();
-    if !state.contains(gtk::gdk::ModifierType::CONTROL_MASK) {
-        return gtk::glib::Propagation::Proceed;
-    }
     let key = event
         .keyval()
         .name()
         .map(|name| name.to_ascii_lowercase())
         .unwrap_or_default();
+    let prefs = {
+        let app = browser.borrow();
+        (
+            app.preferences.shortcut_focus_address.clone(),
+            app.preferences.shortcut_new_tab.clone(),
+            app.preferences.shortcut_close_tab.clone(),
+        )
+    };
+    if native_shortcut_matches(event, &prefs.0) {
+        address.grab_focus();
+        address.select_region(0, -1);
+        return gtk::glib::Propagation::Stop;
+    }
+    if native_shortcut_matches(event, &prefs.1) {
+        add_tab(browser, new_tab_url(browser));
+        return gtk::glib::Propagation::Stop;
+    }
+    if native_shortcut_matches(event, &prefs.2) {
+        close_active_tab(browser);
+        return gtk::glib::Propagation::Stop;
+    }
+    if !state.contains(gtk::gdk::ModifierType::CONTROL_MASK) {
+        return gtk::glib::Propagation::Proceed;
+    }
     match (
         key.as_str(),
         state.contains(gtk::gdk::ModifierType::SHIFT_MASK),
     ) {
-        ("l", _) => {
-            address.grab_focus();
-            address.select_region(0, -1);
-        }
         ("f", false) => open_find(browser),
         ("comma", false) => open_settings(browser),
         ("a", true) => open_tab_search(browser),
@@ -1149,15 +1206,24 @@ fn handle_shortcut(
             }
         }
         ("d", false) => toggle_bookmark(browser),
-        ("t", false) => add_tab(browser, new_tab_url(browser)),
         ("t", true) => reopen_closed_tab(browser),
-        ("w", false) => {
-            close_active_tab(browser);
-        }
         ("tab" | "iso_left_tab", shift) => cycle_tab(browser, !shift),
         _ => return gtk::glib::Propagation::Proceed,
     }
     gtk::glib::Propagation::Stop
+}
+
+fn native_shortcut_matches(event: &gtk::gdk::EventKey, shortcut: &str) -> bool {
+    let parts: Vec<_> = shortcut.split('+').collect();
+    let state = event.state();
+    let key = event.keyval().name().unwrap_or_default();
+    let wants_ctrl = parts.iter().any(|part| part.eq_ignore_ascii_case("ctrl"));
+    let wants_alt = parts.iter().any(|part| part.eq_ignore_ascii_case("alt"));
+    let wants_shift = parts.iter().any(|part| part.eq_ignore_ascii_case("shift"));
+    let modifiers_match = wants_ctrl == state.contains(gtk::gdk::ModifierType::CONTROL_MASK)
+        && wants_alt == state.contains(gtk::gdk::ModifierType::MOD1_MASK)
+        && wants_shift == state.contains(gtk::gdk::ModifierType::SHIFT_MASK);
+    modifiers_match && parts.last().is_some_and(|key_part| key_part.eq_ignore_ascii_case(&key))
 }
 
 fn cycle_tab(browser: &Rc<RefCell<Browser>>, forward: bool) {
@@ -1513,7 +1579,129 @@ fn reopen_closed_tab(browser: &Rc<RefCell<Browser>>) {
     browser.borrow().status.set_text("Reopened closed tab");
 }
 
+fn save_named_session(browser: &Rc<RefCell<Browser>>, requested_name: &str) {
+    let name = requested_name.trim();
+    if name.is_empty() || name.chars().count() > 40 || name.chars().any(char::is_control) { return; }
+    let mut app = browser.borrow_mut();
+    let tabs = app.tabs.iter().map(|tab| ClosedTabEntry {
+        title: tab.state.title.clone(),
+        url: tab.state.url.clone(),
+        pinned: tab.state.pinned,
+        group: tab.state.group.clone(),
+    }).collect::<Vec<_>>();
+    if tabs.is_empty() { return; }
+    if let Some(existing) = app.named_sessions.iter_mut().find(|session| session.name == name) {
+        existing.tabs = tabs;
+    } else {
+        if app.named_sessions.len() >= 20 { app.named_sessions.remove(0); }
+        app.named_sessions.push(NamedSession { name: name.to_string(), tabs });
+    }
+    persist_session(&app);
+    drop(app);
+    notify_shell(browser);
+}
+
+fn restore_named_session(browser: &Rc<RefCell<Browser>>, name: &str) {
+    let tabs = browser.borrow().named_sessions.iter()
+        .find(|session| session.name == name)
+        .map(|session| session.tabs.clone()).unwrap_or_default();
+    for saved in tabs.into_iter().filter(|tab| allowed_navigation(&tab.url)) {
+        add_tab(browser, saved.url.clone());
+        let mut app = browser.borrow_mut();
+        let Some(id) = app.active_id else { continue };
+        if let Some(tab) = app.tabs.iter_mut().find(|tab| tab.id == id) {
+            tab.state.title = saved.title.clone();
+            tab.state.pinned = saved.pinned;
+            tab.state.group = saved.group.clone();
+        }
+        if let Some(tab) = app.session.tabs.iter_mut().find(|tab| tab.id == id) {
+            tab.title = saved.title;
+            tab.pinned = saved.pinned;
+            tab.group = saved.group;
+        }
+        persist_session(&app);
+    }
+    notify_shell(browser);
+}
+
+fn delete_named_session(browser: &Rc<RefCell<Browser>>, name: &str) {
+    let mut app = browser.borrow_mut();
+    app.named_sessions.retain(|session| session.name != name);
+    persist_session(&app);
+    drop(app);
+    notify_shell(browser);
+}
+
+fn set_site_permission(browser: &Rc<RefCell<Browser>>, site: &str, permission: &str, allowed: bool) {
+    if !matches!(permission, "camera" | "microphone" | "location" | "notifications") { return; }
+    let mut app = browser.borrow_mut();
+    if active_site_from_browser(&app).as_deref() != Some(site) { return; }
+    if let Some(existing) = app.site_permissions.iter_mut().find(|item| item.site == site && item.permission == permission) {
+        existing.allowed = allowed;
+    } else {
+        app.site_permissions.push(SitePermission { site: site.to_string(), permission: permission.to_string(), allowed });
+    }
+    persist_session(&app);
+    drop(app);
+    notify_shell(browser);
+}
+
+fn apply_browser_gesture(browser: &Rc<RefCell<Browser>>, direction: &str) {
+    let action = {
+        let app = browser.borrow();
+        match direction {
+            "left" => app.preferences.gesture_left.clone(),
+            "right" => app.preferences.gesture_right.clone(),
+            "up" => app.preferences.gesture_up.clone(),
+            "down" => app.preferences.gesture_down.clone(),
+            _ => return,
+        }
+    };
+    let active = browser.borrow().active_id;
+    match action.as_str() {
+        "back" => if let Some(id) = active.and_then(|id| native_view_for_tab(browser, id).map(|_| id)) {
+            if let Some(view) = native_view_for_tab(browser, id) { view.go_back(); }
+        },
+        "forward" => if let Some(id) = active.and_then(|id| native_view_for_tab(browser, id).map(|_| id)) {
+            if let Some(view) = native_view_for_tab(browser, id) { view.go_forward(); }
+        },
+        "reload" => if let Some(id) = active { mark_tab_loading(browser, id); if let Some(view) = native_view_for_tab(browser, id) { view.reload(); } },
+        "newTab" => add_tab(browser, new_tab_url(browser)),
+        "closeTab" => if let Some(id) = active { close_tab(browser, id); },
+        "restoreClosedTab" => reopen_closed_tab(browser),
+        _ => {}
+    }
+}
+
+fn gesture_ipc_token() -> String {
+    let mut bytes = [0_u8; 16];
+    let mut random = std::fs::File::open("/dev/urandom").expect("system random source");
+    std::io::Read::read_exact(&mut random, &mut bytes).expect("read gesture token");
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn valid_keyboard_shortcut(value: &str) -> bool {
+    let parts: Vec<_> = value.split('+').collect();
+    if !(2..=3).contains(&parts.len()) || value.len() > 32 {
+        return false;
+    }
+    let has_primary = parts[..parts.len() - 1]
+        .iter()
+        .any(|modifier| matches!(*modifier, "Ctrl" | "Alt"));
+    let valid_modifiers = parts[..parts.len() - 1]
+        .iter()
+        .all(|modifier| matches!(*modifier, "Ctrl" | "Alt" | "Shift"));
+    let key = parts[parts.len() - 1];
+    has_primary && valid_modifiers && !key.is_empty() && key.chars().all(|ch| ch.is_ascii_alphanumeric())
+}
+
 fn show_bookmarks(browser: &Rc<RefCell<Browser>>) {
+    browser.borrow_mut().panel_page = "bookmarks".into();
+    open_page_panel(browser);
+}
+
+#[allow(dead_code)]
+fn show_bookmarks_window(browser: &Rc<RefCell<Browser>>) {
     let window = gtk::Window::new(gtk::WindowType::Toplevel);
     window.set_title("Lumen Bookmarks");
     window.set_default_size(620, 420);
@@ -1557,6 +1745,12 @@ fn show_bookmarks(browser: &Rc<RefCell<Browser>>) {
 }
 
 fn show_history(browser: &Rc<RefCell<Browser>>) {
+    browser.borrow_mut().panel_page = "history".into();
+    open_page_panel(browser);
+}
+
+#[allow(dead_code)]
+fn show_history_window(browser: &Rc<RefCell<Browser>>) {
     let window = gtk::Window::new(gtk::WindowType::Toplevel);
     window.set_title("Lumen History");
     window.set_default_size(700, 520);
@@ -2017,7 +2211,58 @@ fn show_site_data(browser: &Rc<RefCell<Browser>>) {
     window.show_all();
 }
 
+fn clear_browsing_data(browser: &Rc<RefCell<Browser>>, range: &str) {
+    let range = range.to_string();
+    let seconds = match range.as_str() {
+        "hour" => 60 * 60,
+        "day" => 24 * 60 * 60,
+        "week" => 7 * 24 * 60 * 60,
+        "month" => 30 * 24 * 60 * 60,
+        "all" => 0,
+        _ => return,
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or_default();
+    {
+        let mut app = browser.borrow_mut();
+        if range == "all" {
+            app.history.clear();
+        } else {
+            let cutoff = now.saturating_sub(seconds);
+            app.history.retain(|entry| entry.visited_at > 1_000_000_000 && entry.visited_at < cutoff);
+        }
+        persist_session(&app);
+    }
+    let types = WebsiteDataTypes::COOKIES
+        | WebsiteDataTypes::LOCAL_STORAGE
+        | WebsiteDataTypes::SESSION_STORAGE
+        | WebsiteDataTypes::INDEXEDDB_DATABASES
+        | WebsiteDataTypes::DISK_CACHE;
+    let manager = browser.borrow().tabs.iter().find_map(|tab| {
+        tab.view.as_ref().and_then(|view| view.webview().website_data_manager())
+    });
+    if let Some(manager) = manager {
+        manager.clear(
+            types,
+            gtk::glib::TimeSpan::from_seconds(seconds as i64),
+            None::<&gtk::gio::Cancellable>,
+            move |result| match result {
+                Ok(()) => eprintln!("BROWSING_DATA_CLEARED range={range}"),
+                Err(error) => eprintln!("BROWSING_DATA_CLEAR_FAILED range={range} error={error}"),
+            },
+        );
+    }
+}
+
 fn show_privacy(browser: &Rc<RefCell<Browser>>) {
+    browser.borrow_mut().panel_page = "privacy".into();
+    open_page_panel(browser);
+}
+
+#[allow(dead_code)]
+fn show_privacy_window(browser: &Rc<RefCell<Browser>>) {
     let window = gtk::Window::new(gtk::WindowType::Toplevel);
     window.set_title("Privacy & Security");
     window.set_default_size(620, 300);
@@ -2899,253 +3144,268 @@ fn install_react_chrome(
         };
 
         let now = std::time::Instant::now();
-        let state_changed = {
+        let prefs = app_rc.borrow().preferences.clone();
+        let minimal = prefs.minimal_chrome;
+        if !was_minimal.get() && minimal {
+            top_gtk_hovered.set(false);
+            side_gtk_hovered.set(false);
+            top_hold_until.set(None);
+            side_hold_until.set(None);
             let mut app = app_rc.borrow_mut();
-            let minimal = app.preferences.minimal_chrome;
-            if !was_minimal.get() && minimal {
-                top_gtk_hovered.set(false);
-                side_gtk_hovered.set(false);
-                top_hold_until.set(None);
-                side_hold_until.set(None);
-                app.toolbar_hovered = false;
-                app.sidebar_hovered = false;
-                app.chrome_focused = false;
-                app.chrome_popup_open = false;
-            }
-            was_minimal.set(minimal);
-            let auto_toolbar = minimal;
-            let tb_height = toolbar_height(&app.preferences);
-            let is_collapsed_pref =
-                app.preferences.sidebar_collapsed || app.preferences.layout == "compact";
-            let sidebar_side_align = if app.preferences.sidebar_side == "right" {
-                gtk::Align::End
-            } else {
-                gtk::Align::Start
-            };
+            app.toolbar_hovered = false;
+            app.sidebar_hovered = false;
+            app.chrome_focused = false;
+            app.chrome_popup_open = false;
+        }
+        was_minimal.set(minimal);
+        let auto_toolbar = minimal;
+        let tb_height = toolbar_height(&prefs);
+        let is_collapsed_pref = prefs.sidebar_collapsed || prefs.layout == "compact";
+        let sidebar_side_align = if prefs.sidebar_side == "right" {
+            gtk::Align::End
+        } else {
+            gtk::Align::Start
+        };
 
-            if !auto_toolbar {
-                top_hold_until.set(None);
-            } else if top_hold_until.get().is_some_and(|until| now >= until) {
-                top_hold_until.set(None);
-            }
-            if !minimal {
-                side_hold_until.set(None);
-            } else if side_hold_until.get().is_some_and(|until| now >= until) {
-                side_hold_until.set(None);
-            }
-            if !minimal && !app.preferences.sidebar_hover {
-                side_hold_until.set(None);
-            }
+        if !auto_toolbar {
+            top_hold_until.set(None);
+        } else if top_hold_until.get().is_some_and(|until| now >= until) {
+            top_hold_until.set(None);
+        }
+        if !minimal {
+            side_hold_until.set(None);
+        } else if side_hold_until.get().is_some_and(|until| now >= until) {
+            side_hold_until.set(None);
+        }
+        if !minimal && !prefs.sidebar_hover {
+            side_hold_until.set(None);
+        }
 
-            let top_holding = top_hold_until.get().is_some_and(|until| now < until);
-            let side_holding = side_hold_until.get().is_some_and(|until| now < until);
+        let top_holding = top_hold_until.get().is_some_and(|until| now < until);
+        let side_holding = side_hold_until.get().is_some_and(|until| now < until);
 
-            let (ptr_in_top_edge, ptr_in_toolbar, ptr_in_side_edge, ptr_in_sidebar) = app
-                .gtk_window
-                .as_ref()
-                .and_then(|win| {
-                    let gdk_win = win.window()?;
-                    let seat = gdk_win.display().default_seat()?;
-                    let pointer = seat.pointer()?;
-                    let (_subwin, px, py, _) = gdk_win.device_position(&pointer);
-                    let win_w = win.allocated_width();
-                    let win_h = win.allocated_height();
-                    if (px, py) != last_dev_pos.get() && (px, py) != (0, 0) {
-                        last_dev_pos.set((px, py));
-                        if px >= 0 && py >= 0 && px < win_w && py < win_h {
-                            win_pointer_inside.set(true);
-                        }
+        // Never hold the browser state borrow across GTK show/hide calls: hiding
+        // a focused widget emits focus-out synchronously, and those callbacks
+        // borrow the same state.
+        let (
+            gtk_window,
+            mut toolbar_hovered,
+            mut sidebar_hovered,
+            chrome_focused,
+            chrome_popup_open,
+        ) = {
+            let app = app_rc.borrow();
+            (
+                app.gtk_window.clone(),
+                app.toolbar_hovered,
+                app.sidebar_hovered,
+                app.chrome_focused,
+                app.chrome_popup_open,
+            )
+        };
+
+        let (ptr_in_top_edge, ptr_in_toolbar, ptr_in_side_edge, ptr_in_sidebar) = gtk_window
+            .as_ref()
+            .and_then(|win| {
+                let gdk_win = win.window()?;
+                let seat = gdk_win.display().default_seat()?;
+                let pointer = seat.pointer()?;
+                let (_subwin, px, py, _) = gdk_win.device_position(&pointer);
+                let win_w = win.allocated_width();
+                let win_h = win.allocated_height();
+                if (px, py) != last_dev_pos.get() && (px, py) != (0, 0) {
+                    last_dev_pos.set((px, py));
+                    if px >= 0 && py >= 0 && px < win_w && py < win_h {
+                        win_pointer_inside.set(true);
                     }
-                    if !win_pointer_inside.get() || px < 0 || py < 0 || px >= win_w || py >= win_h {
-                        win_pointer_inside.set(false);
-                        top_gtk_hovered.set(false);
-                        side_gtk_hovered.set(false);
-                        return Some((false, false, false, false));
-                    }
-                    let in_top_edge = py <= 6;
-                    let in_toolbar = py <= tb_height;
-                    let in_side_edge = if app.preferences.sidebar_side == "right" {
-                        px >= win_w - 6
-                    } else {
-                        px <= 6
-                    };
-                    let sb_w = sidebar_host.allocated_width().max(1);
-                    let sb_top = if auto_toolbar
-                        && (top_gtk_hovered.get() || app.toolbar_hovered || in_toolbar)
-                    {
+                }
+                if !win_pointer_inside.get() || px < 0 || py < 0 || px >= win_w || py >= win_h {
+                    win_pointer_inside.set(false);
+                    top_gtk_hovered.set(false);
+                    side_gtk_hovered.set(false);
+                    return Some((false, false, false, false));
+                }
+                let in_top_edge = py <= 6;
+                let in_toolbar = py <= tb_height;
+                let in_side_edge = if prefs.sidebar_side == "right" {
+                    px >= win_w - 6
+                } else {
+                    px <= 6
+                };
+                let sb_w = sidebar_host.allocated_width().max(1);
+                let sb_top =
+                    if auto_toolbar && (top_gtk_hovered.get() || toolbar_hovered || in_toolbar) {
                         tb_height
                     } else {
                         0
                     };
-                    let in_sidebar = py >= sb_top
-                        && if app.preferences.sidebar_side == "right" {
-                            px >= win_w - sb_w
-                        } else {
-                            px <= sb_w
-                        };
-                    Some((in_top_edge, in_toolbar, in_side_edge, in_sidebar))
-                })
-                .unwrap_or((false, false, false, false));
+                let in_sidebar = py >= sb_top
+                    && if prefs.sidebar_side == "right" {
+                        px >= win_w - sb_w
+                    } else {
+                        px <= sb_w
+                    };
+                Some((in_top_edge, in_toolbar, in_side_edge, in_sidebar))
+            })
+            .unwrap_or((false, false, false, false));
 
-            let ptr_in_win = win_pointer_inside.get();
-            if ptr_in_win && !ptr_in_toolbar && !app.chrome_popup_open {
+        let ptr_in_win = win_pointer_inside.get();
+        if ptr_in_win && !ptr_in_toolbar && !chrome_popup_open {
+            top_gtk_hovered.set(false);
+            toolbar_hovered = false;
+        }
+        if ptr_in_win && !ptr_in_sidebar {
+            side_gtk_hovered.set(false);
+            sidebar_hovered = false;
+        }
+        let toolbar_visible = !auto_toolbar
+            || (ptr_in_win
+                && (top_gtk_hovered.get()
+                    || toolbar_hovered
+                    || ptr_in_top_edge
+                    || (toolbar_host.is_visible() && ptr_in_toolbar)))
+            || top_holding
+            || chrome_focused
+            || chrome_popup_open;
+
+        let sidebar_hover_active = (ptr_in_win
+            && (side_gtk_hovered.get()
+                || sidebar_hovered
+                || ptr_in_side_edge
+                || (sidebar_host.is_visible() && ptr_in_sidebar)))
+            || side_holding;
+        let sidebar_visible = !minimal || sidebar_hover_active;
+        let sidebar_expanded = if minimal {
+            sidebar_hover_active
+        } else {
+            !is_collapsed_pref
+                || (prefs.sidebar_hover
+                    && (side_gtk_hovered.get() || sidebar_hovered || ptr_in_sidebar))
+        };
+
+        let target_toolbar_spacer = if auto_toolbar { 0 } else { tb_height };
+        if toolbar_spacer.height_request() != target_toolbar_spacer {
+            toolbar_spacer.set_size_request(-1, target_toolbar_spacer);
+        }
+        if auto_toolbar && toolbar_spacer.is_visible() {
+            toolbar_spacer.hide();
+        } else if !auto_toolbar && !toolbar_spacer.is_visible() {
+            toolbar_spacer.show();
+        }
+        if toolbar_host.height_request() != tb_height {
+            toolbar_host.set_size_request(-1, tb_height);
+            toolbar_webview.set_size_request(-1, tb_height);
+        }
+        if toolbar_visible {
+            if !toolbar_host.is_visible() {
+                toolbar_host.show_all();
+            }
+            if top_sensor.is_visible() {
+                top_sensor.hide();
+            }
+        } else {
+            if toolbar_host.is_visible() {
+                toolbar_host.hide();
                 top_gtk_hovered.set(false);
-                app.toolbar_hovered = false;
+                toolbar_hovered = false;
             }
-            if ptr_in_win && !ptr_in_sidebar {
-                side_gtk_hovered.set(false);
-                app.sidebar_hovered = false;
+            if auto_toolbar && !top_sensor.is_visible() {
+                top_sensor.show();
+            } else if !auto_toolbar && top_sensor.is_visible() {
+                top_sensor.hide();
             }
-            let toolbar_visible = !auto_toolbar
-                || (ptr_in_win
-                    && (top_gtk_hovered.get()
-                        || app.toolbar_hovered
-                        || ptr_in_top_edge
-                        || (toolbar_host.is_visible() && ptr_in_toolbar)))
-                || top_holding
-                || app.chrome_focused
-                || app.chrome_popup_open;
+        }
 
-            let sidebar_hover_active = (ptr_in_win
-                && (side_gtk_hovered.get()
-                    || app.sidebar_hovered
-                    || ptr_in_side_edge
-                    || (sidebar_host.is_visible() && ptr_in_sidebar)))
-                || side_holding;
-            let sidebar_visible = !minimal || sidebar_hover_active;
-            let sidebar_expanded = if minimal {
-                sidebar_hover_active
-            } else {
-                !is_collapsed_pref
-                    || (app.preferences.sidebar_hover
-                        && (side_gtk_hovered.get() || app.sidebar_hovered || ptr_in_sidebar))
-            };
+        if side_sensor.halign() != sidebar_side_align {
+            side_sensor.set_halign(sidebar_side_align);
+        }
+        if sidebar_host.halign() != sidebar_side_align {
+            sidebar_host.set_halign(sidebar_side_align);
+        }
+        let target_sidebar_margin_top = if auto_toolbar && toolbar_visible {
+            tb_height
+        } else {
+            0
+        };
+        if sb_top_offset.get() != target_sidebar_margin_top {
+            sb_top_offset.set(target_sidebar_margin_top);
+            sidebar_host.queue_resize();
+        }
 
-            let target_toolbar_spacer = if auto_toolbar { 0 } else { tb_height };
-            if toolbar_spacer.height_request() != target_toolbar_spacer {
-                toolbar_spacer.set_size_request(-1, target_toolbar_spacer);
-            }
-            if auto_toolbar && toolbar_spacer.is_visible() {
-                toolbar_spacer.hide();
-            } else if !auto_toolbar && !toolbar_spacer.is_visible() {
-                toolbar_spacer.show();
-            }
-            if toolbar_host.height_request() != tb_height {
-                toolbar_host.set_size_request(-1, tb_height);
-                toolbar_webview.set_size_request(-1, tb_height);
-            }
-            if toolbar_visible {
-                if !toolbar_host.is_visible() {
-                    toolbar_host.show_all();
-                }
-                if top_sensor.is_visible() {
-                    top_sensor.hide();
-                }
-            } else {
-                if toolbar_host.is_visible() {
-                    toolbar_host.hide();
-                    top_gtk_hovered.set(false);
-                    app.toolbar_hovered = false;
-                }
-                if auto_toolbar && !top_sensor.is_visible() {
-                    top_sensor.show();
-                } else if !auto_toolbar && top_sensor.is_visible() {
-                    top_sensor.hide();
-                }
-            }
+        let target_sidebar_spacer = if minimal {
+            0
+        } else if is_collapsed_pref {
+            prefs.sidebar_collapsed_width as i32
+        } else {
+            prefs.sidebar_width as i32
+        };
+        if sidebar_spacer.width_request() != target_sidebar_spacer {
+            sidebar_spacer.set_size_request(target_sidebar_spacer, -1);
+        }
+        if minimal && sidebar_spacer.is_visible() {
+            sidebar_spacer.hide();
+        } else if !minimal && !sidebar_spacer.is_visible() {
+            sidebar_spacer.show();
+        }
+        docked_hbox.reorder_child(
+            &sidebar_spacer,
+            if prefs.sidebar_side == "right" { 1 } else { 0 },
+        );
 
-            if side_sensor.halign() != sidebar_side_align {
-                side_sensor.set_halign(sidebar_side_align);
-            }
-            if sidebar_host.halign() != sidebar_side_align {
-                sidebar_host.set_halign(sidebar_side_align);
-            }
-            let target_sidebar_margin_top = if auto_toolbar && toolbar_visible {
-                tb_height
-            } else {
-                0
-            };
-            if sb_top_offset.get() != target_sidebar_margin_top {
-                sb_top_offset.set(target_sidebar_margin_top);
+        let target_sidebar_width = if sidebar_expanded {
+            prefs.sidebar_width as i32
+        } else {
+            prefs.sidebar_collapsed_width as i32
+        };
+        if sidebar_visible {
+            if !sidebar_host.is_visible() {
+                sidebar_host.set_size_request(target_sidebar_width, -1);
+                sidebar_webview.set_size_request(target_sidebar_width, -1);
+                sidebar_host.show_all();
                 sidebar_host.queue_resize();
-            }
-
-            let target_sidebar_spacer = if minimal {
-                0
-            } else if is_collapsed_pref {
-                app.preferences.sidebar_collapsed_width as i32
+                body_overlay.queue_resize();
             } else {
-                app.preferences.sidebar_width as i32
-            };
-            if sidebar_spacer.width_request() != target_sidebar_spacer {
-                sidebar_spacer.set_size_request(target_sidebar_spacer, -1);
-            }
-            if minimal && sidebar_spacer.is_visible() {
-                sidebar_spacer.hide();
-            } else if !minimal && !sidebar_spacer.is_visible() {
-                sidebar_spacer.show();
-            }
-            docked_hbox.reorder_child(
-                &sidebar_spacer,
-                if app.preferences.sidebar_side == "right" {
-                    1
-                } else {
-                    0
-                },
-            );
-
-            let target_sidebar_width = if sidebar_expanded {
-                app.preferences.sidebar_width as i32
-            } else {
-                app.preferences.sidebar_collapsed_width as i32
-            };
-            if sidebar_visible {
-                if !sidebar_host.is_visible() {
-                    sidebar_host.set_size_request(target_sidebar_width, -1);
-                    sidebar_webview.set_size_request(target_sidebar_width, -1);
-                    sidebar_host.show_all();
+                let current = sidebar_host.width_request();
+                if current != target_sidebar_width || sidebar_host.allocated_width() != current {
+                    let animated =
+                        gtk::Settings::default().is_some_and(|s| s.is_gtk_enable_animations());
+                    let next = if animated && (target_sidebar_width - current).abs() > 2 {
+                        current + ((target_sidebar_width - current) as f64 * 0.25).round() as i32
+                    } else {
+                        target_sidebar_width
+                    };
+                    sidebar_host.set_size_request(next, -1);
+                    sidebar_webview.set_size_request(next, -1);
                     sidebar_host.queue_resize();
                     body_overlay.queue_resize();
-                } else {
-                    let current = sidebar_host.width_request();
-                    if current != target_sidebar_width || sidebar_host.allocated_width() != current
-                    {
-                        let animated =
-                            gtk::Settings::default().is_some_and(|s| s.is_gtk_enable_animations());
-                        let next = if animated && (target_sidebar_width - current).abs() > 2 {
-                            current
-                                + ((target_sidebar_width - current) as f64 * 0.25).round() as i32
-                        } else {
-                            target_sidebar_width
-                        };
-                        sidebar_host.set_size_request(next, -1);
-                        sidebar_webview.set_size_request(next, -1);
-                        sidebar_host.queue_resize();
-                        body_overlay.queue_resize();
-                    }
-                }
-                if side_sensor.is_visible() {
-                    side_sensor.hide();
-                }
-            } else {
-                if sidebar_host.is_visible() {
-                    sidebar_host.hide();
-                    side_gtk_hovered.set(false);
-                    app.sidebar_hovered = false;
-                }
-                if minimal && !side_sensor.is_visible() {
-                    side_sensor.show();
-                } else if !minimal && side_sensor.is_visible() {
-                    side_sensor.hide();
                 }
             }
+            if side_sensor.is_visible() {
+                side_sensor.hide();
+            }
+        } else {
+            if sidebar_host.is_visible() {
+                sidebar_host.hide();
+                side_gtk_hovered.set(false);
+                sidebar_hovered = false;
+            }
+            if minimal && !side_sensor.is_visible() {
+                side_sensor.show();
+            } else if !minimal && side_sensor.is_visible() {
+                side_sensor.hide();
+            }
+        }
 
-            let next_sidebar_revealed = if minimal {
-                sidebar_visible
-            } else {
-                is_collapsed_pref && sidebar_expanded
-            };
-            let next_toolbar_revealed = toolbar_visible;
+        let next_sidebar_revealed = if minimal {
+            sidebar_visible
+        } else {
+            is_collapsed_pref && sidebar_expanded
+        };
+        let next_toolbar_revealed = toolbar_visible;
+        let state_changed = {
+            let mut app = app_rc.borrow_mut();
+            app.toolbar_hovered = toolbar_hovered;
+            app.sidebar_hovered = sidebar_hovered;
             let changed = app.sidebar_revealed != next_sidebar_revealed
                 || app.toolbar_revealed != next_toolbar_revealed;
             app.sidebar_revealed = next_sidebar_revealed;
@@ -3480,6 +3740,51 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
         }
         bridge::BrowserCommand::ToggleDevTools => {}
         bridge::BrowserCommand::OpenSettings => open_settings(browser),
+        bridge::BrowserCommand::OpenPrivacy => show_privacy(browser),
+        bridge::BrowserCommand::OpenHistory => show_history(browser),
+        bridge::BrowserCommand::OpenBookmarks => show_bookmarks(browser),
+        bridge::BrowserCommand::RestoreClosedTab => reopen_closed_tab(browser),
+        bridge::BrowserCommand::SetSitePermission { site, permission, allowed } => set_site_permission(browser, &site, &permission, allowed),
+        bridge::BrowserCommand::SaveNamedSession { name } => save_named_session(browser, &name),
+        bridge::BrowserCommand::RestoreNamedSession { name } => restore_named_session(browser, &name),
+        bridge::BrowserCommand::DeleteNamedSession { name } => delete_named_session(browser, &name),
+        bridge::BrowserCommand::ClearHistory => {
+            let mut app = browser.borrow_mut();
+            app.history.clear();
+            persist_session(&app);
+        }
+        bridge::BrowserCommand::ClearBrowsingData { range } => clear_browsing_data(browser, &range),
+        bridge::BrowserCommand::RemoveBookmark { url } => {
+            let mut app = browser.borrow_mut();
+            app.bookmarks.retain(|bookmark| bookmark.url != url);
+            persist_session(&app);
+        }
+        bridge::BrowserCommand::ImportBookmarks { items } => {
+            let mut app = browser.borrow_mut();
+            for item in items.into_iter().filter(|item| allowed_navigation(&item.url) && item.title.len() <= 512) {
+                if !app.bookmarks.iter().any(|bookmark| bookmark.url == item.url) {
+                    app.bookmarks.push(item);
+                }
+            }
+            persist_session(&app);
+        }
+        bridge::BrowserCommand::SetProtectionEnabled { enabled } => {
+            let mut app = browser.borrow_mut();
+            app.protection_enabled = enabled;
+            refresh_privacy_filters(&app);
+        }
+        bridge::BrowserCommand::SetSiteProtectionException { site, enabled } => {
+            let mut app = browser.borrow_mut();
+            if active_site_from_browser(&app).as_deref() == Some(site.as_str()) {
+                if enabled && !app.protection_exceptions.contains(&site) {
+                    app.protection_exceptions.push(site);
+                } else if !enabled {
+                    app.protection_exceptions.retain(|item| item != &site);
+                }
+                refresh_privacy_filters(&app);
+            }
+        }
+        bridge::BrowserCommand::OpenSiteData => show_site_data(browser),
         bridge::BrowserCommand::FocusPage => {
             {
                 let mut app = browser.borrow_mut();
@@ -3666,6 +3971,8 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
         }
         bridge::BrowserCommand::CloseSettings => close_settings(browser),
         bridge::BrowserCommand::OpenDownloads => show_downloads(browser),
+        bridge::BrowserCommand::OpenDownloadsFolder => open_downloads_folder(browser),
+        bridge::BrowserCommand::ChooseDownloadFolder => choose_download_folder(browser),
         bridge::BrowserCommand::CancelDownload { id } => cancel_download(browser, id),
         bridge::BrowserCommand::RetryDownload { id } => retry_download(browser, id),
         bridge::BrowserCommand::DismissDownload { id } => dismiss_download(browser, id),
@@ -3784,6 +4091,48 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
                         .filter(|v| matches!(*v, "default" | "large"))
                         .map(|v| app.preferences.text_size = v.to_string())
                         .is_some(),
+                    "reduceMotion" => value
+                        .as_bool()
+                        .map(|v| app.preferences.reduce_motion = v)
+                        .is_some(),
+                    "highContrast" => value
+                        .as_bool()
+                        .map(|v| app.preferences.high_contrast = v)
+                        .is_some(),
+                    "strongFocus" => value
+                        .as_bool()
+                        .map(|v| app.preferences.strong_focus = v)
+                        .is_some(),
+                    "downloadsDirectory" => value
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|path| path.is_empty() || PathBuf::from(path).is_absolute())
+                        .map(|path| app.preferences.downloads_directory = path.to_string())
+                        .is_some(),
+                    "askDownloadLocation" => value
+                        .as_bool()
+                        .map(|v| app.preferences.ask_download_location = v)
+                        .is_some(),
+                    "shortcutFocusAddress" | "shortcutCommandPalette" | "shortcutNewTab" | "shortcutCloseTab" => value
+                        .as_str()
+                        .filter(|v| valid_keyboard_shortcut(v))
+                        .map(|v| match key.as_str() {
+                            "shortcutFocusAddress" => app.preferences.shortcut_focus_address = v.to_string(),
+                            "shortcutCommandPalette" => app.preferences.shortcut_command_palette = v.to_string(),
+                            "shortcutNewTab" => app.preferences.shortcut_new_tab = v.to_string(),
+                            _ => app.preferences.shortcut_close_tab = v.to_string(),
+                        })
+                        .is_some(),
+                    "gestureLeft" | "gestureRight" | "gestureUp" | "gestureDown" => value
+                        .as_str()
+                        .filter(|v| matches!(*v, "none" | "back" | "forward" | "reload" | "newTab" | "closeTab" | "restoreClosedTab"))
+                        .map(|v| match key.as_str() {
+                            "gestureLeft" => app.preferences.gesture_left = v.to_string(),
+                            "gestureRight" => app.preferences.gesture_right = v.to_string(),
+                            "gestureUp" => app.preferences.gesture_up = v.to_string(),
+                            _ => app.preferences.gesture_down = v.to_string(),
+                        })
+                        .is_some(),
                     "searchProvider" => value
                         .as_str()
                         .map(str::trim)
@@ -3845,6 +4194,19 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
                 changed
             };
             if changed {
+                if key.starts_with("gesture") {
+                    let app = browser.borrow();
+                    let gestures = serde_json::json!({
+                        "left": app.preferences.gesture_left,
+                        "right": app.preferences.gesture_right,
+                        "up": app.preferences.gesture_up,
+                        "down": app.preferences.gesture_down
+                    });
+                    let script = format!("window.__lumenGestures = {gestures};");
+                    for tab in &app.tabs {
+                        if let Some(view) = tab.view.as_ref() { let _ = view.evaluate_script(&script); }
+                    }
+                }
                 {
                     let mut app = browser.borrow_mut();
                     if !app.preferences.minimal_chrome && !app.preferences.sidebar_hover {
@@ -3946,7 +4308,7 @@ fn shell_state(browser: &Browser) -> serde_json::Value {
     let custom_wallpapers = list_custom_wallpapers();
     serde_json::json!({
         "tabs": tabs,
-        "workspaces": [{"id": "default", "name": "Research", "color": "#6366F1"}],
+        "workspaces": [{"id": "default", "name": "Research", "color": browser.preferences.accent}],
         "activeWorkspaceId": "default",
         "canBack": can_back,
         "canForward": can_forward,
@@ -3972,6 +4334,23 @@ fn shell_state(browser: &Browser) -> serde_json::Value {
         "sidebarSide": browser.preferences.sidebar_side,
         "density": browser.preferences.density,
         "textSize": browser.preferences.text_size,
+        "reduceMotion": browser.preferences.reduce_motion,
+        "highContrast": browser.preferences.high_contrast,
+        "strongFocus": browser.preferences.strong_focus,
+        "gestures": {
+            "left": browser.preferences.gesture_left,
+            "right": browser.preferences.gesture_right,
+            "up": browser.preferences.gesture_up,
+            "down": browser.preferences.gesture_down
+        },
+        "downloadsDirectory": browser.preferences.downloads_directory,
+        "askDownloadLocation": browser.preferences.ask_download_location,
+        "keyboardShortcuts": {
+            "focusAddress": browser.preferences.shortcut_focus_address,
+            "commandPalette": browser.preferences.shortcut_command_palette,
+            "newTab": browser.preferences.shortcut_new_tab,
+            "closeTab": browser.preferences.shortcut_close_tab
+        },
         "searchProvider": browser.search_provider,
         "restoreTabs": browser.preferences.restore_tabs,
         "homeWallpaper": browser.preferences.home_wallpaper,
@@ -3981,13 +4360,26 @@ fn shell_state(browser: &Browser) -> serde_json::Value {
         "homeShowHistory": browser.preferences.home_show_history,
         "customWallpapers": custom_wallpapers,
         "settingsOpen": browser.settings_open,
+        "panelPage": browser.panel_page,
+        "bookmarks": browser.bookmarks,
+        "history": browser.history,
+        "protectionEnabled": browser.protection_enabled,
+        "activeSite": active_site_from_browser(browser),
+        "protectionExceptions": browser.protection_exceptions,
         "downloads": downloads,
         "recentlyClosedCount": browser.closed_tabs.len(),
+        "namedSessions": browser.named_sessions,
+        "sitePermissions": browser.site_permissions,
         "engine": {"trackerCount": null, "sandbox": true, "memoryMiB": null}
     })
 }
 
 fn open_settings(browser: &Rc<RefCell<Browser>>) {
+    browser.borrow_mut().panel_page = "settings".into();
+    open_page_panel(browser);
+}
+
+fn open_page_panel(browser: &Rc<RefCell<Browser>>) {
     let (host, active_view) = {
         let mut app = browser.borrow_mut();
         let Some(host) = app.settings_host.clone() else {
@@ -4103,11 +4495,6 @@ fn download_filename(suggested: &str) -> String {
         .to_string()
 }
 
-fn unique_download_path(filename: &str) -> PathBuf {
-    let base = downloads_directory();
-    unique_download_path_in(&base, filename)
-}
-
 fn downloads_directory() -> PathBuf {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -4118,6 +4505,32 @@ fn downloads_directory() -> PathBuf {
         .unwrap_or_else(|| home.join(".config"));
     let config_text = std::fs::read_to_string(config.join("user-dirs.dirs")).ok();
     resolve_download_dir(&home, explicit.as_deref(), config_text.as_deref())
+}
+
+fn preference_downloads_directory(browser: &Browser) -> PathBuf {
+    if !browser.preferences.downloads_directory.is_empty() {
+        return PathBuf::from(&browser.preferences.downloads_directory);
+    }
+    downloads_directory()
+}
+
+fn choose_download_destination(
+    browser: &Rc<RefCell<Browser>>,
+    suggested_name: &str,
+    directory: &std::path::Path,
+) -> Option<PathBuf> {
+    let parent = browser.borrow().gtk_window.clone();
+    let dialog = gtk::FileChooserDialog::with_buttons(
+        Some("Save download"),
+        parent.as_ref(),
+        gtk::FileChooserAction::Save,
+        &[("Cancel", gtk::ResponseType::Cancel), ("Save", gtk::ResponseType::Accept)],
+    );
+    dialog.set_current_folder(directory);
+    dialog.set_current_name(&download_filename(suggested_name));
+    let path = if dialog.run() == gtk::ResponseType::Accept { dialog.filename() } else { None };
+    dialog.close();
+    path
 }
 
 fn resolve_download_dir(
@@ -4482,6 +4895,12 @@ fn format_bytes(bytes: u64) -> String {
 }
 
 fn show_downloads(browser: &Rc<RefCell<Browser>>) {
+    browser.borrow_mut().panel_page = "downloads".into();
+    open_page_panel(browser);
+}
+
+#[allow(dead_code)]
+fn show_downloads_window(browser: &Rc<RefCell<Browser>>) {
     let mut app = browser.borrow_mut();
     if app.downloads_window.is_none() {
         let window = gtk::Window::new(gtk::WindowType::Toplevel);
@@ -4586,6 +5005,34 @@ fn show_download_folder(browser: &Rc<RefCell<Browser>>, id: u64) {
     }
 }
 
+fn open_downloads_folder(browser: &Rc<RefCell<Browser>>) {
+    let path = preference_downloads_directory(&browser.borrow());
+    let _ = std::fs::create_dir_all(&path);
+    let uri = gtk::gio::File::for_path(path).uri();
+    if let Err(error) = gtk::show_uri_on_window(None::<&gtk::Window>, &uri, gtk::current_event_time()) {
+        eprintln!("DOWNLOAD_FOLDER_FAILED {error}");
+    }
+}
+
+fn choose_download_folder(browser: &Rc<RefCell<Browser>>) {
+    let parent = browser.borrow().gtk_window.clone();
+    let dialog = gtk::FileChooserDialog::with_buttons(
+        Some("Choose download folder"),
+        parent.as_ref(),
+        gtk::FileChooserAction::SelectFolder,
+        &[("Cancel", gtk::ResponseType::Cancel), ("Choose", gtk::ResponseType::Accept)],
+    );
+    if dialog.run() == gtk::ResponseType::Accept {
+        if let Some(path) = dialog.filename().filter(|path| path.is_dir()) {
+            let mut app = browser.borrow_mut();
+            app.preferences.downloads_directory = path.to_string_lossy().into_owned();
+            persist_session(&app);
+        }
+    }
+    dialog.close();
+    notify_shell(browser);
+}
+
 fn dismiss_download(browser: &Rc<RefCell<Browser>>, id: u64) {
     let mut app = browser.borrow_mut();
     if app.download_handles.contains_key(&id) {
@@ -4687,6 +5134,9 @@ fn render_home_page(browser: &Rc<RefCell<Browser>>) -> String {
         wallpaper,
         favorites_mode,
         history_mode,
+        reduce_motion,
+        high_contrast,
+        strong_focus,
     ) = {
         let app = browser.borrow();
         let fav_mode = if !app.preferences.home_show_favorites
@@ -4712,6 +5162,9 @@ fn render_home_page(browser: &Rc<RefCell<Browser>>) -> String {
             app.preferences.home_wallpaper.clone(),
             fav_mode,
             hist_mode,
+            app.preferences.reduce_motion,
+            app.preferences.high_contrast,
+            app.preferences.strong_focus,
         )
     };
     let engine_name = search_engine_name(&provider);
@@ -4908,11 +5361,17 @@ fn render_home_page(browser: &Rc<RefCell<Browser>>) -> String {
         .as_deref()
         .map(|u| format!("background-image: url('{}');", escape_html(u)))
         .unwrap_or_default();
-    let root_classes = if has_wallpaper {
-        format!("{theme_class} has-wallpaper")
-    } else {
-        theme_class.to_string()
-    };
+    let mut root_classes = format!(
+        "{theme_class}{}{}",
+        if has_wallpaper { " has-wallpaper" } else { "" },
+        if reduce_motion { " reduce-motion" } else { "" }
+    );
+    if high_contrast {
+        root_classes.push_str(" high-contrast");
+    }
+    if strong_focus {
+        root_classes.push_str(" strong-focus");
+    }
 
     format!(
         r#"<!doctype html>
@@ -4924,52 +5383,52 @@ fn render_home_page(browser: &Rc<RefCell<Browser>>) -> String {
 <style>
   :root, .theme-dark {{
     color-scheme: dark;
-    --bg: #0b0c10;
-    --glass: rgba(22, 24, 30, 0.72);
-    --glass-hover: rgba(34, 38, 48, 0.84);
-    --hairline: rgba(255, 255, 255, 0.11);
-    --specular: inset 0 1px 0 rgba(255, 255, 255, 0.08);
-    --text: #f5f5f7;
-    --muted: rgba(245, 245, 247, 0.56);
-    --soft: color-mix(in srgb, var(--accent) 18%, transparent);
-    --ring: color-mix(in srgb, var(--accent) 58%, transparent);
-    --scrim: radial-gradient(ellipse 80% 55% at 50% 18%, var(--soft), transparent 64%);
+    --bg: #121210;
+    --glass: #1d1d19;
+    --glass-hover: #26251f;
+    --hairline: rgba(242, 239, 232, 0.1);
+    --specular: none;
+    --text: #f1efe9;
+    --muted: #b2afa7;
+    --soft: color-mix(in srgb, var(--accent) 14%, transparent);
+    --ring: color-mix(in srgb, var(--accent) 52%, transparent);
+    --scrim: none;
   }}
   .theme-light {{
     color-scheme: light;
-    --bg: #f5f5f7;
-    --glass: rgba(255, 255, 255, 0.76);
-    --glass-hover: rgba(255, 255, 255, 0.94);
-    --hairline: rgba(0, 0, 0, 0.09);
-    --specular: inset 0 1px 0 rgba(255, 255, 255, 0.7);
-    --text: #1d1d1f;
-    --muted: rgba(29, 29, 31, 0.56);
+    --bg: #f3f1eb;
+    --glass: #fffefa;
+    --glass-hover: #f7f5ef;
+    --hairline: rgba(45, 40, 32, 0.1);
+    --specular: none;
+    --text: #24231f;
+    --muted: #625f57;
     --soft: color-mix(in srgb, var(--accent) 14%, transparent);
     --ring: color-mix(in srgb, var(--accent) 55%, transparent);
-    --scrim: radial-gradient(ellipse 80% 55% at 50% 18%, var(--soft), transparent 64%);
+    --scrim: none;
   }}
   @media (prefers-color-scheme: light) {{
     .theme-system:not(.has-wallpaper) {{
       color-scheme: light;
-      --bg: #f5f5f7;
-      --glass: rgba(255, 255, 255, 0.76);
-      --glass-hover: rgba(255, 255, 255, 0.94);
-      --hairline: rgba(0, 0, 0, 0.09);
-      --specular: inset 0 1px 0 rgba(255, 255, 255, 0.7);
-      --text: #1d1d1f;
-      --muted: rgba(29, 29, 31, 0.56);
+      --bg: #f3f1eb;
+      --glass: #fffefa;
+      --glass-hover: #f7f5ef;
+      --hairline: rgba(45, 40, 32, 0.1);
+      --specular: none;
+      --text: #24231f;
+      --muted: #625f57;
       --soft: color-mix(in srgb, var(--accent) 14%, transparent);
       --ring: color-mix(in srgb, var(--accent) 55%, transparent);
-      --scrim: radial-gradient(ellipse 80% 55% at 50% 18%, var(--soft), transparent 64%);
+      --scrim: none;
     }}
   }}
   .has-wallpaper {{
-    --glass: rgba(16, 18, 24, 0.54);
-    --glass-hover: rgba(24, 28, 36, 0.72);
-    --hairline: rgba(255, 255, 255, 0.16);
-    --specular: inset 0 1px 0 rgba(255, 255, 255, 0.14);
-    --text: #f5f5f7;
-    --muted: rgba(245, 245, 247, 0.68);
+    --glass: rgba(20, 20, 17, 0.9);
+    --glass-hover: rgba(35, 33, 28, 0.96);
+    --hairline: rgba(242, 239, 232, 0.18);
+    --specular: none;
+    --text: #f1efe9;
+    --muted: #c4c0b7;
     --scrim: linear-gradient(180deg, rgba(8, 10, 14, 0.34) 0%, rgba(8, 10, 14, 0.48) 55%, rgba(8, 10, 14, 0.68) 100%);
   }}
   * {{ box-sizing: border-box; }}
@@ -4978,7 +5437,7 @@ fn render_home_page(browser: &Rc<RefCell<Browser>>) -> String {
     min-height: 100%;
     background: var(--bg);
     color: var(--text);
-    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", Inter, "Segoe UI", sans-serif;
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
   }}
@@ -5010,69 +5469,56 @@ fn render_home_page(browser: &Rc<RefCell<Browser>>) -> String {
     width: min(680px, 100%);
     display: flex;
     flex-direction: column;
-    gap: 28px;
+    gap: 24px;
   }}
   .hero {{
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 10px;
+    gap: 12px;
     text-align: center;
   }}
   .eyebrow {{
-    padding: 4px 11px;
-    border-radius: 999px;
-    background: var(--glass);
-    border: 1px solid var(--hairline);
-    box-shadow: var(--specular);
-    backdrop-filter: blur(18px) saturate(160%);
     color: var(--muted);
-    font-size: 11px;
-    font-weight: 600;
-    letter-spacing: 0.09em;
-    text-transform: uppercase;
+    font-size: 13px;
+    font-weight: 500;
   }}
   h1 {{
     margin: 0;
     font-size: clamp(28px, 4vw, 38px);
     font-weight: 500;
-    letter-spacing: -0.035em;
+    letter-spacing: -0.02em;
     line-height: 1.1;
-  }}
-  .has-wallpaper h1 {{
-    text-shadow: 0 2px 18px rgba(0, 0, 0, 0.35);
   }}
   .search-form {{
     width: 100%;
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 7px 8px 7px 14px;
+    gap: 8px;
+    padding: 8px;
     background: var(--glass);
     border: 1px solid var(--hairline);
-    border-radius: 16px;
-    box-shadow: var(--specular), 0 18px 42px rgba(0, 0, 0, 0.22);
-    backdrop-filter: blur(28px) saturate(180%);
-    transition: border-color 180ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1), background-color 180ms ease;
+    border-radius: 12px;
+    transition: border-color 160ms ease, background-color 160ms ease;
   }}
   .search-form:focus-within {{
     background: var(--glass-hover);
     border-color: var(--ring);
-    box-shadow: var(--specular), 0 0 0 3px var(--soft), 0 20px 44px rgba(0, 0, 0, 0.26);
+    box-shadow: 0 0 0 3px var(--soft);
   }}
   .engine-pill {{
     flex: 0 0 auto;
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    padding: 5px 10px 5px 8px;
-    border-radius: 9px;
-    background: rgba(128, 134, 150, 0.16);
+    gap: 8px;
+    padding: 0 8px;
+    border-radius: 8px;
+    background: var(--glass-hover);
     border: 1px solid var(--hairline);
     color: var(--text);
     font-size: 12px;
     font-weight: 500;
-    letter-spacing: -0.01em;
+    letter-spacing: 0;
   }}
   .engine-svg {{
     display: block;
@@ -5081,34 +5527,34 @@ fn render_home_page(browser: &Rc<RefCell<Browser>>) -> String {
   .search-input {{
     flex: 1;
     min-width: 0;
-    height: 36px;
+    height: 40px;
     border: 0;
     outline: 0;
     background: transparent;
     color: var(--text);
     font-size: 15px;
     font-family: inherit;
-    letter-spacing: -0.01em;
+    letter-spacing: 0;
   }}
   .search-input::placeholder {{ color: var(--muted); }}
   .search-submit {{
-    height: 34px;
+    height: 40px;
     padding: 0 16px;
     border: 0;
-    border-radius: 10px;
+    border-radius: 8px;
     background: var(--accent);
     color: #fff;
     font-size: 13px;
     font-weight: 600;
     cursor: pointer;
-    transition: opacity 150ms ease, transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+    transition: background-color 150ms ease;
   }}
   .search-submit:hover {{ opacity: 0.92; }}
-  .search-submit:active {{ transform: scale(0.97); }}
+  .search-submit:active {{ background: color-mix(in srgb, var(--accent) 88%, black); }}
   .home-section {{
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 12px;
   }}
   .section-head {{
     display: flex;
@@ -5119,10 +5565,9 @@ fn render_home_page(browser: &Rc<RefCell<Browser>>) -> String {
   .section-head h2 {{
     margin: 0;
     color: var(--muted);
-    font-size: 11px;
+    font-size: 13px;
     font-weight: 600;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+    letter-spacing: 0;
   }}
   .section-hint {{
     color: var(--muted);
@@ -5132,34 +5577,31 @@ fn render_home_page(browser: &Rc<RefCell<Browser>>) -> String {
   .fav-grid {{
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(154px, 1fr));
-    gap: 10px;
+    gap: 12px;
   }}
   .fav-tile {{
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 12px;
     min-width: 0;
-    padding: 10px 12px;
+    padding: 12px;
     background: var(--glass);
     border: 1px solid var(--hairline);
-    border-radius: 13px;
-    box-shadow: var(--specular);
-    backdrop-filter: blur(22px) saturate(160%);
+    border-radius: 10px;
     color: inherit;
     text-decoration: none;
-    transition: background-color 160ms ease, border-color 160ms ease, transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+    transition: background-color 160ms ease, border-color 160ms ease;
   }}
   .fav-tile:hover {{
     background: var(--glass-hover);
     border-color: var(--ring);
-    transform: translateY(-1px);
   }}
   .fav-icon {{
     display: grid;
     place-items: center;
-    flex: 0 0 30px;
-    width: 30px;
-    height: 30px;
+    flex: 0 0 32px;
+    width: 32px;
+    height: 32px;
     border-radius: 8px;
     background: var(--soft);
     color: var(--accent);
@@ -5170,12 +5612,12 @@ fn render_home_page(browser: &Rc<RefCell<Browser>>) -> String {
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 1px;
+    gap: 4px;
   }}
   .fav-text strong {{
     font-size: 13px;
     font-weight: 500;
-    letter-spacing: -0.01em;
+    letter-spacing: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -5190,16 +5632,14 @@ fn render_home_page(browser: &Rc<RefCell<Browser>>) -> String {
   .glass-list {{
     background: var(--glass);
     border: 1px solid var(--hairline);
-    border-radius: 14px;
-    box-shadow: var(--specular);
-    backdrop-filter: blur(24px) saturate(160%);
+    border-radius: 12px;
     overflow: hidden;
   }}
   .history-row {{
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 11px 14px;
+    gap: 12px;
+    padding: 12px 16px;
     color: inherit;
     text-decoration: none;
     border-top: 1px solid var(--hairline);
@@ -5224,7 +5664,7 @@ fn render_home_page(browser: &Rc<RefCell<Browser>>) -> String {
     min-width: 0;
     font-size: 13px;
     font-weight: 500;
-    letter-spacing: -0.01em;
+    letter-spacing: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -5247,32 +5687,30 @@ fn render_home_page(browser: &Rc<RefCell<Browser>>) -> String {
   }}
   .history-row:hover .history-chevron {{
     opacity: 0.9;
-    transform: translateX(2px);
+    transform: none;
   }}
   .history-empty {{
-    padding: 14px 16px;
+    padding: 12px 16px;
     color: var(--muted);
     font-size: 13px;
     text-align: center;
   }}
   .corner-dock {{
     position: fixed;
-    bottom: 20px;
+    bottom: 24px;
     z-index: 5;
   }}
-  .corner-left {{ left: 20px; }}
-  .corner-right {{ right: 20px; }}
+  .corner-left {{ left: 24px; }}
+  .corner-right {{ right: 24px; }}
   .dock-pill {{
     display: inline-flex;
     align-items: center;
-    gap: 7px;
-    height: 34px;
-    padding: 0 13px;
+    gap: 8px;
+    height: 36px;
+    padding: 0 12px;
     background: var(--glass);
     border: 1px solid var(--hairline);
-    border-radius: 999px;
-    box-shadow: var(--specular), 0 8px 24px rgba(0, 0, 0, 0.18);
-    backdrop-filter: blur(22px) saturate(160%);
+    border-radius: 17px;
     color: var(--muted);
     font-family: inherit;
     font-size: 12px;
@@ -5289,10 +5727,10 @@ fn render_home_page(browser: &Rc<RefCell<Browser>>) -> String {
   .dock-sheet {{
     position: absolute;
     bottom: 100%;
-    padding-bottom: 10px;
+    padding-bottom: 12px;
     opacity: 0;
     pointer-events: none;
-    transform: translateY(8px) scale(0.985);
+    transform: translateY(4px);
     transition: opacity 180ms cubic-bezier(0.22, 1, 0.36, 1), transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
   }}
   .corner-left .dock-sheet {{
@@ -5307,7 +5745,7 @@ fn render_home_page(browser: &Rc<RefCell<Browser>>) -> String {
   .corner-dock:focus-within .dock-sheet {{
     opacity: 1;
     pointer-events: auto;
-    transform: translateY(0) scale(1);
+    transform: translateY(0);
   }}
   .dock-panel {{
     width: min(360px, calc(100vw - 40px));
@@ -5315,13 +5753,11 @@ fn render_home_page(browser: &Rc<RefCell<Browser>>) -> String {
     overflow-y: auto;
     display: flex;
     flex-direction: column;
-    gap: 10px;
-    padding: 14px;
+    gap: 12px;
+    padding: 16px;
     background: var(--glass);
     border: 1px solid var(--hairline);
-    border-radius: 16px;
-    box-shadow: var(--specular), 0 22px 48px rgba(0, 0, 0, 0.34);
-    backdrop-filter: blur(30px) saturate(180%);
+    border-radius: 12px;
   }}
   .dock-panel-history {{
     width: min(390px, calc(100vw - 40px));
@@ -5330,6 +5766,39 @@ fn render_home_page(browser: &Rc<RefCell<Browser>>) -> String {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 8px;
+  }}
+  .high-contrast {{
+    --hairline: rgba(242, 239, 232, 0.3);
+    --muted: #d0cdc5;
+  }}
+  .strong-focus :focus-visible {{ outline: 2px solid var(--accent); outline-offset: 3px; }}
+  .strong-focus.high-contrast :focus-visible {{ outline: 3px solid currentColor; }}
+  .theme-light.high-contrast {{
+    --hairline: rgba(36, 35, 31, 0.32);
+    --muted: #45423b;
+  }}
+  @media (prefers-color-scheme: light) {{
+    .theme-system.high-contrast {{
+      --hairline: rgba(36, 35, 31, 0.32);
+      --muted: #45423b;
+    }}
+  }}
+  .reduce-motion *,
+  .reduce-motion *::before,
+  .reduce-motion *::after {{
+    animation-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }}
+  @media (max-width: 600px) {{
+    body {{ padding: 40px 16px 64px; }}
+    main {{ gap: 20px; }}
+    .search-form {{ flex-wrap: wrap; }}
+    .engine-pill {{ height: 32px; }}
+    .search-input {{ flex-basis: calc(100% - 64px); }}
+    .search-submit {{ flex: 1; }}
+    .corner-left {{ left: 16px; }}
+    .corner-right {{ right: 16px; }}
   }}
 </style>
 </head>
@@ -5343,7 +5812,7 @@ fn render_home_page(browser: &Rc<RefCell<Browser>>) -> String {
     </div>
     <form class="search-form" id="home-search">
       <span class="engine-pill">{engine_svg}<span>{engine_name}</span></span>
-      <input class="search-input" id="home-query" type="text" autofocus placeholder="Search with {engine_name} or enter address" aria-label="Search or enter address" />
+      <input class="search-input" id="home-query" type="text" autofocus placeholder="Search or enter address" aria-label="Search or enter address" />
       <button class="search-submit" type="submit">Go</button>
     </form>
     {inline_favorites_html}
@@ -5395,6 +5864,16 @@ fn build_view(browser: &Rc<RefCell<Browser>>, id: u64, url: &str, content: &gtk:
     let app_for_nav = Rc::clone(browser);
     let app_for_ipc = Rc::clone(browser);
     let app_for_download = Rc::clone(browser);
+    let gesture_token = gesture_ipc_token();
+    let gesture_map = {
+        let app = browser.borrow();
+        serde_json::json!({
+            "left": app.preferences.gesture_left,
+            "right": app.preferences.gesture_right,
+            "up": app.preferences.gesture_up,
+            "down": app.preferences.gesture_down
+        })
+    };
     let view = WebViewBuilder::new()
         .with_focused(false)
         .with_custom_protocol("lumen".into(), move |_id, request| {
@@ -5435,14 +5914,59 @@ fn build_view(browser: &Rc<RefCell<Browser>>, id: u64, url: &str, content: &gtk:
                 .file_name()
                 .and_then(|name| name.to_str())
                 .unwrap_or("download");
-            let safe_destination = unique_download_path(suggested);
+            let (directory, ask) = {
+                let app = app_for_download.borrow();
+                (preference_downloads_directory(&app), app.preferences.ask_download_location)
+            };
+            let _ = std::fs::create_dir_all(&directory);
+            let selected = if ask {
+                choose_download_destination(&app_for_download, suggested, &directory)
+            } else {
+                Some(directory.join(download_filename(suggested)))
+            };
+            let Some(selected) = selected else { return false; };
+            let safe_destination = unique_download_path_in(
+                selected.parent().unwrap_or(&directory),
+                selected.file_name().and_then(|name| name.to_str()).unwrap_or(suggested),
+            );
             *destination = safe_destination.clone();
             assign_download_destination(&app_for_download, &source, safe_destination);
             true
         })
-        .with_initialization_script(
-            r#"(() => {
-                const openInTab = (event) => {
+        .with_initialization_script({
+            format!(r#"(() => {{
+                const token = '{gesture_token}';
+                window.__lumenGestures = {gesture_map};
+                const currentGestures = () => window.__lumenGestures;
+                const post = window.ipc && window.ipc.postMessage.bind(window.ipc);
+                let drag = null;
+                let suppressContext = false;
+                const emit = (direction) => {{
+                    const gestures = currentGestures();
+                    if (post && gestures[direction] && gestures[direction] !== 'none')
+                        post(JSON.stringify({{kind:'browser-gesture',direction,token}}));
+                }};
+                window.addEventListener('wheel', (event) => {{
+                    if (!event.isTrusted || Math.abs(event.deltaX) < 80 || Math.abs(event.deltaX) < Math.abs(event.deltaY) * 1.5) return;
+                    const direction = event.deltaX < 0 ? 'left' : 'right';
+                    const gestures = currentGestures();
+                    if (gestures[direction] && gestures[direction] !== 'none') {{ event.preventDefault(); emit(direction); }}
+                }}, {{capture:true, passive:false}});
+                window.addEventListener('pointerdown', (event) => {{ if (event.isTrusted && event.button === 2) drag = {{x:event.clientX,y:event.clientY,moved:false}}; }}, true);
+                window.addEventListener('pointerup', (event) => {{
+                    if (!drag || !event.isTrusted) return;
+                    const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
+                    drag.moved = Math.hypot(dx,dy) > 48;
+                    if (drag.moved) {{
+                        event.preventDefault(); event.stopPropagation();
+                        suppressContext = true;
+                        window.setTimeout(() => {{ suppressContext = false; }}, 250);
+                        emit(Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? 'left' : 'right') : (dy < 0 ? 'up' : 'down'));
+                    }}
+                    drag = null;
+                }}, true);
+                window.addEventListener('contextmenu', (event) => {{ if (suppressContext) event.preventDefault(); }}, true);
+                const openInTab = (event) => {{
                     const link = event.target && event.target.closest
                         ? event.target.closest('a[href]') : null;
                     if (!link) return;
@@ -5450,16 +5974,24 @@ fn build_view(browser: &Rc<RefCell<Browser>>, id: u64, url: &str, content: &gtk:
                     if (!requested || !event.isTrusted) return;
                     event.preventDefault();
                     event.stopPropagation();
-                    if (window.ipc) window.ipc.postMessage(JSON.stringify({kind:'open-new-tab',url:link.href}));
-                };
+                    if (post) post(JSON.stringify({{kind:'open-new-tab',url:link.href}}));
+                }};
                 document.addEventListener('click', openInTab, true);
                 document.addEventListener('auxclick', openInTab, true);
-            })();"#,
-        )
+            }})();"#)
+        })
         .with_ipc_handler(move |request| {
             let Ok(message) = serde_json::from_str::<serde_json::Value>(request.body()) else {
                 return;
             };
+            if message.get("kind").and_then(serde_json::Value::as_str) == Some("browser-gesture") {
+                if message.get("token").and_then(serde_json::Value::as_str) == Some(gesture_token.as_str()) {
+                    if let Some(direction) = message.get("direction").and_then(serde_json::Value::as_str) {
+                        apply_browser_gesture(&app_for_ipc, direction);
+                    }
+                }
+                return;
+            }
             if message.get("kind").and_then(serde_json::Value::as_str)
                 == Some("browser-command")
             {
@@ -5499,6 +6031,53 @@ fn build_view(browser: &Rc<RefCell<Browser>>, id: u64, url: &str, content: &gtk:
                         bridge::BrowserCommand::ToggleDevTools => {}
                         bridge::BrowserCommand::OpenSettings | bridge::BrowserCommand::CloseSettings | bridge::BrowserCommand::OpenMenu => {}
                         bridge::BrowserCommand::OpenDownloads => show_downloads(&app_for_ipc),
+                        bridge::BrowserCommand::OpenDownloadsFolder => open_downloads_folder(&app_for_ipc),
+                        bridge::BrowserCommand::ChooseDownloadFolder => choose_download_folder(&app_for_ipc),
+                        bridge::BrowserCommand::OpenPrivacy => show_privacy(&app_for_ipc),
+                        bridge::BrowserCommand::OpenHistory => show_history(&app_for_ipc),
+                        bridge::BrowserCommand::OpenBookmarks => show_bookmarks(&app_for_ipc),
+                        bridge::BrowserCommand::RestoreClosedTab => reopen_closed_tab(&app_for_ipc),
+                        bridge::BrowserCommand::SetSitePermission { site, permission, allowed } => set_site_permission(&app_for_ipc, &site, &permission, allowed),
+                        bridge::BrowserCommand::SaveNamedSession { name } => save_named_session(&app_for_ipc, &name),
+                        bridge::BrowserCommand::RestoreNamedSession { name } => restore_named_session(&app_for_ipc, &name),
+                        bridge::BrowserCommand::DeleteNamedSession { name } => delete_named_session(&app_for_ipc, &name),
+                        bridge::BrowserCommand::ClearHistory => {
+                            let mut app = app_for_ipc.borrow_mut();
+                            app.history.clear();
+                            persist_session(&app);
+                        }
+                        bridge::BrowserCommand::ClearBrowsingData { range } => clear_browsing_data(&app_for_ipc, &range),
+                        bridge::BrowserCommand::RemoveBookmark { url } => {
+                            let mut app = app_for_ipc.borrow_mut();
+                            app.bookmarks.retain(|bookmark| bookmark.url != url);
+                            persist_session(&app);
+                        }
+                        bridge::BrowserCommand::ImportBookmarks { items } => {
+                            let mut app = app_for_ipc.borrow_mut();
+                            for item in items.into_iter().filter(|item| allowed_navigation(&item.url) && item.title.len() <= 512) {
+                                if !app.bookmarks.iter().any(|bookmark| bookmark.url == item.url) {
+                                    app.bookmarks.push(item);
+                                }
+                            }
+                            persist_session(&app);
+                        }
+                        bridge::BrowserCommand::SetProtectionEnabled { enabled } => {
+                            let mut app = app_for_ipc.borrow_mut();
+                            app.protection_enabled = enabled;
+                            refresh_privacy_filters(&app);
+                        }
+                        bridge::BrowserCommand::SetSiteProtectionException { site, enabled } => {
+                            let mut app = app_for_ipc.borrow_mut();
+                            if active_site_from_browser(&app).as_deref() == Some(site.as_str()) {
+                                if enabled && !app.protection_exceptions.contains(&site) {
+                                    app.protection_exceptions.push(site);
+                                } else if !enabled {
+                                    app.protection_exceptions.retain(|item| item != &site);
+                                }
+                                refresh_privacy_filters(&app);
+                            }
+                        }
+                        bridge::BrowserCommand::OpenSiteData => show_site_data(&app_for_ipc),
                         bridge::BrowserCommand::CancelDownload { id } => cancel_download(&app_for_ipc, id),
                         bridge::BrowserCommand::RetryDownload { id } => retry_download(&app_for_ipc, id),
                         bridge::BrowserCommand::DismissDownload { id } => dismiss_download(&app_for_ipc, id),
@@ -5601,7 +6180,10 @@ fn build_view(browser: &Rc<RefCell<Browser>>, id: u64, url: &str, content: &gtk:
                         .last()
                         .is_none_or(|entry| entry.url != loaded_url)
                 {
-                    let visited_at = app.history.len() as u64 + 1;
+                    let visited_at = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|duration| duration.as_secs())
+                        .unwrap_or_default();
                     app.history.push(HistoryEntry {
                         title,
                         url: loaded_url.clone(),
@@ -5767,9 +6349,28 @@ fn build_view(browser: &Rc<RefCell<Browser>>, id: u64, url: &str, content: &gtk:
         notify_shell(&app_for_favicon);
     });
     native.set_zoom_level(zoom_for_url(browser, url));
-    native.connect_permission_request(|_, request| {
-        request.deny();
-        eprintln!("PERMISSION_DENIED");
+    let app_for_permissions = Rc::clone(browser);
+    native.connect_permission_request(move |view, request| {
+        let site = view.uri().and_then(|url| site_key(&url));
+        let app = app_for_permissions.borrow();
+        let permitted = site.is_some_and(|site| {
+            let allowed = |name: &str| app.site_permissions.iter().any(|item|
+                item.site == site && item.permission == name && item.allowed
+            );
+            if request.is::<GeolocationPermissionRequest>() {
+                allowed("location")
+            } else if request.is::<NotificationPermissionRequest>() {
+                allowed("notifications")
+            } else if let Ok(media) = request.clone().downcast::<UserMediaPermissionRequest>() {
+                (!media.is_for_audio_device() || allowed("microphone"))
+                    && (!media.is_for_video_device() || allowed("camera"))
+                    && (media.is_for_audio_device() || media.is_for_video_device())
+            } else {
+                false
+            }
+        });
+        if permitted { request.allow(); } else { request.deny(); }
+        eprintln!("PERMISSION_{}", if permitted { "GRANTED" } else { "DENIED" });
         true
     });
     native.connect_load_failed_with_tls_errors(|_, uri, _, errors| {
@@ -6133,6 +6734,8 @@ fn persist_session(browser: &Browser) {
         search_provider: browser.search_provider.clone(),
         preferences: browser.preferences.clone(),
         recently_closed: browser.closed_tabs.clone(),
+        named_sessions: browser.named_sessions.clone(),
+        site_permissions: browser.site_permissions.clone(),
     };
     let _ = save_data_atomic(&path, &data);
 }

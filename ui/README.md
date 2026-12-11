@@ -1,31 +1,21 @@
-# Lumen React shell
+# Lumen browser shell
 
-This is the presentation layer for Lumen. It is independently runnable with a
-typed `MockBridge`, while the `RustBridge` uses Wry's `window.ipc` transport
-when the page is loaded from the trusted `lumen-shell:` origin. Rust remains
-authoritative for engine state, tabs, navigation, permissions, persistence,
-and downloads; React owns chrome presentation and transient overlays.
+The React/TypeScript shell renders browser chrome and the in-app Settings, Downloads, Privacy & Security, History, and Bookmarks pages. `BrowserBridge` separates presentation from the native Rust host.
 
-## Run the mock shell
+## Run the mock
 
 ```sh
-cd ui
-npm install
-npm run dev -- --host 127.0.0.1
+bun install --frozen-lockfile
+bun run dev -- --host 127.0.0.1
 ```
 
-Open the printed local URL. The mock includes six tabs, two workspaces, a
-sleeping tab, audio and unread states, an active download, and unavailable
-engine metrics. `Ctrl/Cmd+L`, `Ctrl/Cmd+K`, `Ctrl/Cmd+T`, and `Ctrl/Cmd+W` work
-in the mock. `npm run build` produces the offline static shell in `ui/dist`.
+The standalone UI uses `MockBridge` with sample tabs and workspaces. The native browser host currently exposes one workspace; mock workspaces are demonstration data.
 
-Codux-compatible board entry points are in `ui/codux/`. They inject the same
-mock bridge and do not create or touch a browser profile.
+## Build and check
 
-## Native bridge contract
+```sh
+bun test
+bun run build
+```
 
-The Rust host will load the built shell only from the trusted `lumen-shell:`
-origin. Commands are JSON envelopes of the form
-`{"kind":"browser-command","command":{"type":"navigate",...}}`.
-The bridge is deliberately replaceable: a future Tauri transport can implement
-the same `BrowserBridge` interface without changing components.
+`RustBridge` sends typed commands through Wry IPC. The native host accepts commands only from `lumen-shell:` and validates the command schema in `src/bridge.rs` before dispatch.

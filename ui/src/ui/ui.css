@@ -15,6 +15,7 @@
 .ui-icon {
   display: block;
   flex: 0 0 auto;
+  stroke-width: 1.8;
 }
 
 .ui-icon-button,
@@ -631,7 +632,8 @@
   height: 24px;
   overflow: hidden;
   border-radius: 50%;
-  background: conic-gradient(#f43f5e, #f59e0b, #10b981, #6366f1, #f43f5e);
+  background: var(--bg-control);
+  border: 1px solid var(--border-strong);
   box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.12);
   cursor: pointer;
 }
@@ -666,11 +668,10 @@
 /* Popovers and menus */
 .ui-popover {
   padding: var(--space-1);
-  background: color-mix(in srgb, var(--bg-elevated) 96%, transparent);
+  background: var(--bg-elevated);
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-popover);
-  backdrop-filter: blur(20px);
   animation: lumen-panel-enter var(--motion-base) var(--ease-standard) both;
   transform-origin: top center;
 }
@@ -712,8 +713,7 @@
   color: var(--text-tertiary);
   font-size: var(--text-2xs);
   font-weight: var(--weight-semibold);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  letter-spacing: 0;
 }
 
 /* Modal dialog */
@@ -725,7 +725,6 @@
   place-items: start center;
   padding: 14vh var(--space-4) var(--space-4);
   background: var(--backdrop);
-  backdrop-filter: blur(10px);
   animation: lumen-backdrop-enter var(--motion-base) ease-out both;
 }
 
@@ -734,7 +733,7 @@
   max-height: 76vh;
   padding: var(--space-5);
   overflow: auto;
-  background: color-mix(in srgb, var(--bg-elevated) 97%, transparent);
+  background: var(--bg-elevated);
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-xl);
   box-shadow: var(--shadow-panel);
@@ -758,8 +757,7 @@
   display: block;
   color: var(--accent);
   font: var(--text-2xs) var(--font-mono);
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
+  letter-spacing: 0;
 }
 
 .ui-modal__title {
