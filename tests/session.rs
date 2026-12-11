@@ -6,6 +6,10 @@ use lumen_browser::{
 #[test]
 fn address_bar_distinguishes_urls_domains_searches_and_unsupported_schemes() {
     assert_eq!(
+        lumen_browser::normalize_address("lumen://settings/", "https://search/?q={query}").unwrap(),
+        lumen_browser::SETTINGS_PAGE_URL
+    );
+    assert_eq!(
         lumen_browser::normalize_address("https://docs.rs", "https://search/?q={query}").unwrap(),
         "https://docs.rs"
     );

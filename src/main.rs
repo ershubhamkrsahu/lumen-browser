@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+use base64::Engine as _;
 use gtk::atk::prelude::*;
 use gtk::prelude::*;
 mod bridge;
@@ -25,8 +27,8 @@ use tao::{
 };
 use webkit2gtk::glib::{self, translate::ToGlibPtr};
 use webkit2gtk::{
-    DownloadExt, FindControllerExt, PermissionRequestExt, URIRequestExt, URIResponseExt,
-    UserContentManagerExt, WebContextExt, WebViewExt, WebsiteDataManagerExt,
+    DownloadExt, FindControllerExt, HitTestResultExt, PermissionRequestExt, URIRequestExt,
+    URIResponseExt, UserContentManagerExt, WebContextExt, WebViewExt, WebsiteDataManagerExt,
     WebsiteDataManagerExtManual, WebsiteDataTypes,
 };
 use webkit2gtk_sys as webkit_ffi;
@@ -35,6 +37,9 @@ use wry::{NewWindowResponse, WebView, WebViewBuilder, WebViewBuilderExtUnix, Web
 struct Tab {
     id: u64,
     state: TabState,
+    favicon_data_url: Option<String>,
+    loading: bool,
+    load_progress: f64,
     view: Option<WebView>,
     tab_button: gtk::Button,
     tab_container: gtk::Box,
@@ -62,7 +67,10 @@ struct Browser {
     settings_window: Option<gtk::Window>,
     shell_views: Option<Rc<RefCell<Vec<WebView>>>>,
     settings_host: Option<gtk::Box>,
+    loading_bar: Option<gtk::ProgressBar>,
+    hovered_link: Option<gtk::Label>,
     settings_open: bool,
+    settings_return_tab: Option<u64>,
     chrome_focused: bool,
     chrome_popup_open: bool,
     sidebar_hovered: bool,
@@ -212,6 +220,10 @@ fn install_chrome_css() {
         #lumen-find-bar { padding: 6px; border-radius: 8px; border: 1px solid alpha(@theme_fg_color, 0.16); background-color: @theme_bg_color; box-shadow: 0 4px 16px alpha(#000000, 0.22); }
         #lumen-find-bar entry { min-width: 220px; }
         #lumen-find-bar label { padding: 0 4px; color: @theme_fg_color; }
+        #lumen-loading-bar { min-height: 3px; padding: 0; background: transparent; box-shadow: none; }
+        #lumen-loading-bar trough { min-height: 3px; border: none; border-radius: 0; background: transparent; box-shadow: none; }
+        #lumen-loading-bar progress { min-height: 3px; border: none; border-radius: 0; background: @theme_selected_bg_color; box-shadow: none; }
+        #lumen-link-preview { padding: 5px 9px; border-radius: 6px; border: 1px solid alpha(@theme_fg_color, 0.15); background: alpha(@theme_bg_color, 0.94); color: @theme_fg_color; font-size: 11px; box-shadow: 0 2px 10px alpha(#000000, 0.18); }
         .lumen-tab { padding: 5px 8px; border-radius: 6px; }
         .lumen-tab.lumen-active-tab { background-color: @theme_selected_bg_color; color: @theme_selected_fg_color; border: 1px solid @theme_selected_bg_color; font-weight: 600; }
         .lumen-tab-close { padding: 4px 7px; color: @theme_fg_color; }
@@ -316,6 +328,13 @@ fn main() -> wry::Result<()> {
     if cli_url.is_none() && !data.preferences.restore_tabs {
         data.session = SessionState::new(lumen_browser::HOME_PAGE_URL);
     }
+    // Older releases persisted Settings as a tab. Restore those entries as Home.
+    for tab in &mut data.session.tabs {
+        if tab.url == lumen_browser::SETTINGS_PAGE_URL {
+            tab.url = lumen_browser::HOME_PAGE_URL.into();
+            tab.title = "Home".into();
+        }
+    }
     let session = data.session;
     let active_index = session.active.min(session.tabs.len().saturating_sub(1));
     let active_state = session.tabs.get(active_index).cloned();
@@ -359,7 +378,10 @@ fn main() -> wry::Result<()> {
         settings_window: None,
         shell_views: None,
         settings_host: None,
+        loading_bar: None,
+        hovered_link: None,
         settings_open: false,
+        settings_return_tab: None,
         chrome_focused: false,
         chrome_popup_open: false,
         sidebar_hovered: false,
@@ -477,6 +499,10 @@ fn main() -> wry::Result<()> {
     if let Some(host) = browser.borrow().settings_host.as_ref() {
         host.hide();
     }
+    if let Some(link) = browser.borrow().hovered_link.as_ref() {
+        link.hide();
+    }
+    update_loading_overlay(&browser);
     if let Some(find) = browser.borrow().find_ui.as_ref() {
         find.host.hide();
     }
@@ -521,7 +547,7 @@ fn main() -> wry::Result<()> {
     {
         let app = Rc::clone(&browser);
         gtk::glib::timeout_add_local_once(Duration::from_millis(800), move || {
-            show_react_settings(&app);
+            open_settings(&app);
             notify_shell(&app);
         });
     }
@@ -1000,27 +1026,27 @@ fn wire_chrome(
 ) {
     let app = Rc::clone(browser);
     back.connect_clicked(move |_| {
-        with_active(&app, |tab| {
-            if let Some(view) = tab.view.as_ref() {
-                let _ = view.evaluate_script("history.back();");
-            }
-        })
+        let active = app.borrow().active_id;
+        if let Some(view) = active.and_then(|id| native_view_for_tab(&app, id)) {
+            view.go_back();
+        }
     });
     let app = Rc::clone(browser);
     forward.connect_clicked(move |_| {
-        with_active(&app, |tab| {
-            if let Some(view) = tab.view.as_ref() {
-                let _ = view.evaluate_script("history.forward();");
-            }
-        })
+        let active = app.borrow().active_id;
+        if let Some(view) = active.and_then(|id| native_view_for_tab(&app, id)) {
+            view.go_forward();
+        }
     });
     let app = Rc::clone(browser);
     reload.connect_clicked(move |_| {
-        with_active(&app, |tab| {
-            if let Some(view) = tab.view.as_ref() {
-                let _ = view.reload();
+        let active = app.borrow().active_id;
+        if let Some(id) = active {
+            mark_tab_loading(&app, id);
+            if let Some(view) = native_view_for_tab(&app, id) {
+                view.reload();
             }
-        })
+        }
     });
     let app = Rc::clone(browser);
     go.connect_clicked(move |_| navigate_from_address(&app));
@@ -1070,7 +1096,7 @@ fn show_main_menu(browser: &Rc<RefCell<Browser>>, _anchor: &gtk::Button) {
     history.connect_activate(move |_| show_history(&app));
     private.connect_activate(|_| open_private_window());
     let app = Rc::clone(browser);
-    settings.connect_activate(move |_| show_settings(&app));
+    settings.connect_activate(move |_| open_settings(&app));
     about.connect_activate(|_| show_about());
     let app = Rc::clone(browser);
     search_tabs.connect_activate(move |_| open_tab_search(&app));
@@ -1111,13 +1137,16 @@ fn handle_shortcut(
             address.select_region(0, -1);
         }
         ("f", false) => open_find(browser),
+        ("comma", false) => open_settings(browser),
         ("a", true) => open_tab_search(browser),
         ("r", false) => {
-            with_active(browser, |tab| {
-                if let Some(view) = tab.view.as_ref() {
-                    let _ = view.reload();
+            let active_id = { browser.borrow().active_id };
+            if let Some(id) = active_id {
+                mark_tab_loading(browser, id);
+                if let Some(view) = native_view_for_tab(browser, id) {
+                    view.reload();
                 }
-            });
+            }
         }
         ("d", false) => toggle_bookmark(browser),
         ("t", false) => add_tab(browser, new_tab_url(browser)),
@@ -1239,16 +1268,13 @@ fn open_tab_search(browser: &Rc<RefCell<Browser>>) {
         let weak = Rc::downgrade(browser);
         popover.connect_closed(move |_| {
             if let Some(app) = weak.upgrade() {
-                with_active(&app, |tab| {
-                    if let Some(view) = tab.view.as_ref() {
-                        let _ = view.focus();
-                    }
-                });
+                focus_active_page(&app);
             }
         });
     }
 
-    if let Some(ui) = browser.borrow().tab_search_ui.clone() {
+    let search_ui = browser.borrow().tab_search_ui.clone();
+    if let Some(ui) = search_ui {
         ui.entry.set_text("");
         refresh_tab_search(browser);
         ui.popover.show_all();
@@ -1313,7 +1339,8 @@ fn activate_tab_search_result(browser: &Rc<RefCell<Browser>>, row: &gtk::ListBox
     else {
         return;
     };
-    if let Some(ui) = browser.borrow().tab_search_ui.as_ref() {
+    let search_ui = browser.borrow().tab_search_ui.clone();
+    if let Some(ui) = search_ui {
         ui.popover.popdown();
     }
     switch_tab(browser, id);
@@ -1339,14 +1366,17 @@ fn close_find(browser: &Rc<RefCell<Browser>>) {
         ui.host.hide();
         ui.active_tab.set(None);
     }
-    with_active(browser, |tab| {
-        if let Some(view) = tab.view.as_ref() {
-            if let Some(controller) = webkit_find_controller(view) {
-                controller.search_finish();
-            }
-            let _ = view.focus();
-        }
-    });
+    let controller = {
+        let app = browser.borrow();
+        app.active_id
+            .and_then(|id| app.tabs.iter().find(|tab| tab.id == id))
+            .and_then(|tab| tab.view.as_ref())
+            .and_then(webkit_find_controller)
+    };
+    if let Some(controller) = controller {
+        controller.search_finish();
+    }
+    focus_active_page(browser);
     browser.borrow_mut().chrome_focused = false;
 }
 
@@ -2095,6 +2125,10 @@ fn network_enabled() -> bool {
 }
 
 fn add_tab(browser: &Rc<RefCell<Browser>>, url: String) {
+    if url == lumen_browser::SETTINGS_PAGE_URL {
+        open_settings(browser);
+        return;
+    }
     let (id, content, tab_bar) = {
         let mut app = browser.borrow_mut();
         let id = app.next_id;
@@ -2103,7 +2137,11 @@ fn add_tab(browser: &Rc<RefCell<Browser>>, url: String) {
     };
     let view = build_view(browser, id, &url, &content);
     let _ = view.set_visible(false);
-    let tab_button = gtk::Button::with_label(&format!("Tab {}", id));
+    let tab_button = gtk::Button::with_label(if url == lumen_browser::SETTINGS_PAGE_URL {
+        "Settings"
+    } else {
+        "New tab"
+    });
     tab_button.style_context().add_class("lumen-tab");
     tab_button.set_size_request(120, -1);
     let close_button = gtk::Button::with_label("×");
@@ -2120,7 +2158,11 @@ fn add_tab(browser: &Rc<RefCell<Browser>>, url: String) {
     tab_bar.show_all();
     let state = TabState {
         id,
-        title: format!("Tab {}", id),
+        title: if url == lumen_browser::SETTINGS_PAGE_URL {
+            "Settings".into()
+        } else {
+            format!("Tab {}", id)
+        },
         url: url.clone(),
         scroll_y: 0,
         form_state: String::new(),
@@ -2133,12 +2175,16 @@ fn add_tab(browser: &Rc<RefCell<Browser>>, url: String) {
         let mut app = browser.borrow_mut();
         if app.tabs.is_empty() {
             app.session.tabs[0].url = url.clone();
+            app.session.tabs[0].title = state.title.clone();
         } else {
             app.session.add_tab(url.clone());
         }
         app.tabs.push(Tab {
             id,
             state,
+            favicon_data_url: None,
+            loading: url != lumen_browser::SETTINGS_PAGE_URL,
+            load_progress: 0.06,
             view: Some(view),
             tab_button: tab_button.clone(),
             tab_container: tab_button_box.clone(),
@@ -2175,6 +2221,9 @@ fn add_metadata_tab(browser: &Rc<RefCell<Browser>>, mut state: TabState) {
         app.tabs.push(Tab {
             id,
             state,
+            favicon_data_url: None,
+            loading: false,
+            load_progress: 0.0,
             view: None,
             tab_button: tab_button.clone(),
             tab_container: tab_container.clone(),
@@ -2188,6 +2237,15 @@ fn add_metadata_tab(browser: &Rc<RefCell<Browser>>, mut state: TabState) {
 }
 
 fn switch_tab(browser: &Rc<RefCell<Browser>>, id: u64) {
+    if browser.borrow().settings_open {
+        let host = {
+            let mut app = browser.borrow_mut();
+            app.settings_open = false;
+            app.settings_return_tab = None;
+            app.settings_host.clone()
+        };
+        if let Some(host) = host { host.hide(); }
+    }
     let close_find_bar = {
         let app = browser.borrow();
         app.active_id != Some(id)
@@ -2198,9 +2256,6 @@ fn switch_tab(browser: &Rc<RefCell<Browser>>, id: u64) {
     };
     if close_find_bar {
         close_find(browser);
-    }
-    if browser.borrow().settings_open {
-        close_react_settings(browser);
     }
     let needs_materialization = browser
         .borrow()
@@ -2224,65 +2279,79 @@ fn switch_tab(browser: &Rc<RefCell<Browser>>, id: u64) {
         if let Some(tab) = app.tabs.iter_mut().find(|tab| tab.id == id) {
             tab.view = Some(view);
             tab.state.residency = TabResidency::Live;
+            tab.loading = url != lumen_browser::SETTINGS_PAGE_URL;
+            tab.load_progress = 0.06;
         }
         if let Some(tab) = app.session.tabs.iter_mut().find(|tab| tab.id == id) {
             tab.residency = TabResidency::Live;
         }
     }
-    let mut app = browser.borrow_mut();
-    if !app.tabs.iter().any(|tab| tab.id == id) {
-        return;
-    }
-    app.active_id = Some(id);
-    if let Some(index) = app.session.tabs.iter().position(|tab| tab.id == id) {
-        app.session.active = index;
-    }
-    let active_url = app
-        .tabs
-        .iter()
-        .find(|tab| tab.id == id)
-        .map(|tab| tab.state.url.clone())
-        .unwrap_or_default();
-    let active_zoom = app
-        .preferences
-        .site_zoom
-        .get(&site_key(&active_url).unwrap_or_default())
-        .copied()
-        .unwrap_or(app.preferences.default_zoom);
-    for tab in &app.tabs {
-        let active = tab.id == id;
-        if let Some(view) = tab.view.as_ref() {
-            let _ = view.set_visible(active);
+    let (active_url, active_zoom, tabs, address, link_preview) = {
+        let mut app = browser.borrow_mut();
+        let Some(active_tab) = app.tabs.iter().find(|tab| tab.id == id) else {
+            return;
+        };
+        let active_url = active_tab.state.url.clone();
+        app.active_id = Some(id);
+        if let Some(index) = app.session.tabs.iter().position(|tab| tab.id == id) {
+            app.session.active = index;
+        }
+        let active_zoom = app
+            .preferences
+            .site_zoom
+            .get(&site_key(&active_url).unwrap_or_default())
+            .copied()
+            .unwrap_or(app.preferences.default_zoom);
+        let tabs = app
+            .tabs
+            .iter()
+            .map(|tab| {
+                (
+                    tab.id == id,
+                    tab.view.as_ref().map(|view| view.webview().clone()),
+                    tab.tab_button.clone(),
+                )
+            })
+            .collect::<Vec<_>>();
+        app.usage_counter = app.usage_counter.saturating_add(1);
+        let usage = app.usage_counter;
+        if let Some(tab) = app.tabs.iter_mut().find(|tab| tab.id == id) {
+            tab.state.last_used = usage;
+        }
+        if let Some(tab) = app.session.tabs.iter_mut().find(|tab| tab.id == id) {
+            tab.last_used = usage;
+        }
+        persist_session(&app);
+        (
+            active_url,
+            active_zoom,
+            tabs,
+            app.address.clone(),
+            app.hovered_link.clone(),
+        )
+    };
+    for (active, view, button) in tabs {
+        if let Some(view) = view {
+            view.set_visible(active);
             if active {
-                view.webview().set_zoom_level(active_zoom);
+                view.set_zoom_level(active_zoom);
             }
         }
         if active {
-            tab.tab_button.style_context().add_class("lumen-active-tab");
+            button.style_context().add_class("lumen-active-tab");
         } else {
-            tab.tab_button
-                .style_context()
-                .remove_class("lumen-active-tab");
+            button.style_context().remove_class("lumen-active-tab");
         }
-        tab.tab_button.set_sensitive(!active);
+        button.set_sensitive(!active);
     }
-    app.address.set_text(&active_url);
-    app.usage_counter = app.usage_counter.saturating_add(1);
-    let usage = app.usage_counter;
-    if let Some(tab) = app.tabs.iter_mut().find(|tab| tab.id == id) {
-        tab.state.last_used = usage;
+    address.set_text(&active_url);
+    if let Some(link) = link_preview {
+        link.hide();
     }
-    if let Some(tab) = app.session.tabs.iter_mut().find(|tab| tab.id == id) {
-        tab.last_used = usage;
-    }
-    persist_session(&app);
-    drop(app);
+    update_loading_overlay(browser);
+    notify_shell(browser);
     if close_find_bar {
-        with_active(browser, |tab| {
-            if let Some(view) = tab.view.as_ref() {
-                let _ = view.focus();
-            }
-        });
+        focus_active_page(browser);
     }
     if std::env::var_os("LUMEN_VIEWPORT_CHECK").is_some() {
         let app = Rc::clone(browser);
@@ -2427,7 +2496,7 @@ fn install_react_chrome(
         if initial_prefs.minimal_chrome {
             0
         } else if initial_prefs.sidebar_collapsed || initial_prefs.layout == "compact" {
-            52
+            initial_prefs.sidebar_collapsed_width as i32
         } else {
             initial_prefs.sidebar_width as i32
         },
@@ -2452,8 +2521,9 @@ fn install_react_chrome(
     } else {
         gtk::Align::Start
     });
-    side_sensor
-        .add_events(gtk::gdk::EventMask::ENTER_NOTIFY_MASK | gtk::gdk::EventMask::LEAVE_NOTIFY_MASK);
+    side_sensor.add_events(
+        gtk::gdk::EventMask::ENTER_NOTIFY_MASK | gtk::gdk::EventMask::LEAVE_NOTIFY_MASK,
+    );
 
     let sidebar_host = gtk::Box::new(gtk::Orientation::Vertical, 0);
     sidebar_host.set_widget_name("lumen-sidebar-host");
@@ -2466,10 +2536,12 @@ fn install_react_chrome(
         gtk::Align::Start
     });
     sidebar_host.set_size_request(
-        if initial_prefs.minimal_chrome || (!initial_prefs.sidebar_collapsed && initial_prefs.layout != "compact") {
+        if initial_prefs.minimal_chrome
+            || (!initial_prefs.sidebar_collapsed && initial_prefs.layout != "compact")
+        {
             initial_prefs.sidebar_width as i32
         } else {
-            52
+            initial_prefs.sidebar_collapsed_width as i32
         },
         -1,
     );
@@ -2486,8 +2558,9 @@ fn install_react_chrome(
     top_sensor.set_size_request(-1, 6);
     top_sensor.set_valign(gtk::Align::Start);
     top_sensor.set_halign(gtk::Align::Fill);
-    top_sensor
-        .add_events(gtk::gdk::EventMask::ENTER_NOTIFY_MASK | gtk::gdk::EventMask::LEAVE_NOTIFY_MASK);
+    top_sensor.add_events(
+        gtk::gdk::EventMask::ENTER_NOTIFY_MASK | gtk::gdk::EventMask::LEAVE_NOTIFY_MASK,
+    );
 
     let toolbar_host = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     toolbar_host.set_widget_name("lumen-toolbar-host");
@@ -2499,9 +2572,27 @@ fn install_react_chrome(
 
     root_overlay.add_overlay(&top_sensor);
     root_overlay.add_overlay(&toolbar_host);
+    let loading_bar = gtk::ProgressBar::new();
+    loading_bar.set_widget_name("lumen-loading-bar");
+    loading_bar.set_size_request(-1, 3);
+    loading_bar.hide();
+    root_overlay.add_overlay(&loading_bar);
+    root_overlay.set_overlay_pass_through(&loading_bar, true);
+    let hovered_link = gtk::Label::new(None);
+    hovered_link.set_widget_name("lumen-link-preview");
+    hovered_link.set_halign(gtk::Align::Start);
+    hovered_link.set_valign(gtk::Align::End);
+    hovered_link.set_margin_start(12);
+    hovered_link.set_margin_bottom(12);
+    hovered_link.set_max_width_chars(90);
+    hovered_link.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+    hovered_link.hide();
+    root_overlay.add_overlay(&hovered_link);
+    root_overlay.set_overlay_pass_through(&hovered_link, true);
     {
         let tb_ref = toolbar_host.clone();
         let ts_ref = top_sensor.clone();
+        let progress_ref = loading_bar.clone();
         let app_weak = Rc::downgrade(browser);
         root_overlay.connect_get_child_position(move |ov, widget| {
             let w = ov.allocated_width().max(1);
@@ -2514,6 +2605,14 @@ fn install_react_chrome(
                     .map(|app| toolbar_height(&app.borrow().preferences))
                     .unwrap_or_else(|| widget.height_request().max(38));
                 return Some(gtk::Rectangle::new(0, 0, w, h));
+            }
+            if widget == progress_ref.upcast_ref::<gtk::Widget>() {
+                let y = if tb_ref.is_visible() {
+                    tb_ref.allocated_height().max(0)
+                } else {
+                    0
+                };
+                return Some(gtk::Rectangle::new(0, y, w, 3));
             }
             None
         });
@@ -2536,7 +2635,7 @@ fn install_react_chrome(
             }
             if widget == sb_ref.upcast_ref::<gtk::Widget>() {
                 let top = sb_top.get();
-                let sw = sb_ref.width_request().max(52).min(ow);
+                let sw = sb_ref.width_request().max(1).min(ow);
                 let x = if right { (ow - sw).max(0) } else { 0 };
                 return Some(gtk::Rectangle::new(x, top, sw, (oh - top).max(1)));
             }
@@ -2549,6 +2648,8 @@ fn install_react_chrome(
         let mut app = browser.borrow_mut();
         app.tab_search_anchor = Some(content_overlay.clone().upcast());
         app.toolbar_host = Some(toolbar_host.clone());
+        app.loading_bar = Some(loading_bar.clone());
+        app.hovered_link = Some(hovered_link.clone());
         app.sidebar_host = Some(sidebar_host.clone());
         app.top_sensor = Some(top_sensor.clone());
         app.side_sensor = Some(side_sensor.clone());
@@ -2629,19 +2730,21 @@ fn install_react_chrome(
         let hover = side_gtk_hovered.clone();
         let hold = side_hold_until.clone();
         let app_weak = Rc::downgrade(browser);
-        sidebar.webview().connect_leave_notify_event(move |_, event| {
-            if event.detail() != gtk::gdk::NotifyType::Inferior {
-                hover.set(false);
-                if let Some(app) = app_weak.upgrade() {
-                    app.borrow_mut().sidebar_hovered = false;
+        sidebar
+            .webview()
+            .connect_leave_notify_event(move |_, event| {
+                if event.detail() != gtk::gdk::NotifyType::Inferior {
+                    hover.set(false);
+                    if let Some(app) = app_weak.upgrade() {
+                        app.borrow_mut().sidebar_hovered = false;
+                    }
+                    let next = std::time::Instant::now() + Duration::from_millis(120);
+                    if hold.get().is_none_or(|cur| cur < next) {
+                        hold.set(Some(next));
+                    }
                 }
-                let next = std::time::Instant::now() + Duration::from_millis(120);
-                if hold.get().is_none_or(|cur| cur < next) {
-                    hold.set(Some(next));
-                }
-            }
-            gtk::glib::Propagation::Proceed
-        });
+                gtk::glib::Propagation::Proceed
+            });
     }
     {
         let app_weak = Rc::downgrade(browser);
@@ -2653,9 +2756,7 @@ fn install_react_chrome(
             inside.set(true);
             if let Some(app) = app_weak.upgrade() {
                 if app.borrow().preferences.minimal_chrome {
-                    hold.set(Some(
-                        std::time::Instant::now() + Duration::from_millis(240),
-                    ));
+                    hold.set(Some(std::time::Instant::now() + Duration::from_millis(240)));
                     let width = app.borrow().preferences.sidebar_width as i32;
                     if let Some(host) = host_weak.upgrade() {
                         host.set_size_request(width, -1);
@@ -2677,11 +2778,8 @@ fn install_react_chrome(
         toolbar_webview.connect_button_press_event(move |_, event| {
             if event.button() == 1 {
                 if let Some(app) = app_weak.upgrade() {
-                    app.borrow_mut().last_toolbar_press = (
-                        event.root().0 as i32,
-                        event.root().1 as i32,
-                        event.time(),
-                    );
+                    app.borrow_mut().last_toolbar_press =
+                        (event.root().0 as i32, event.root().1 as i32, event.time());
                 }
             }
             gtk::glib::Propagation::Proceed
@@ -2737,9 +2835,7 @@ fn install_react_chrome(
             if let Some(app) = app_weak.upgrade() {
                 let prefs = app.borrow().preferences.clone();
                 if prefs.minimal_chrome {
-                    hold.set(Some(
-                        std::time::Instant::now() + Duration::from_millis(240),
-                    ));
+                    hold.set(Some(std::time::Instant::now() + Duration::from_millis(240)));
                     if let Some(host) = host_weak.upgrade() {
                         host.set_size_request(-1, toolbar_height(&prefs));
                         host.show_all();
@@ -2771,6 +2867,7 @@ fn install_react_chrome(
     let side_sensor_weak = side_sensor.downgrade();
     let docked_hbox_weak = docked_hbox.downgrade();
     let body_overlay_weak = body_overlay.downgrade();
+    let root_overlay_weak = root_overlay.downgrade();
     let views_weak = Rc::downgrade(&shell_views);
     let was_minimal = Rc::new(std::cell::Cell::new(initial_prefs.minimal_chrome));
     gtk::glib::timeout_add_local(Duration::from_millis(16), move || {
@@ -2857,8 +2954,7 @@ fn install_react_chrome(
                             win_pointer_inside.set(true);
                         }
                     }
-                    if !win_pointer_inside.get() || px < 0 || py < 0 || px >= win_w || py >= win_h
-                    {
+                    if !win_pointer_inside.get() || px < 0 || py < 0 || px >= win_w || py >= win_h {
                         win_pointer_inside.set(false);
                         top_gtk_hovered.set(false);
                         side_gtk_hovered.set(false);
@@ -2871,7 +2967,7 @@ fn install_react_chrome(
                     } else {
                         px <= 6
                     };
-                    let sb_w = sidebar_host.allocated_width().max(52);
+                    let sb_w = sidebar_host.allocated_width().max(1);
                     let sb_top = if auto_toolbar
                         && (top_gtk_hovered.get() || app.toolbar_hovered || in_toolbar)
                     {
@@ -2975,7 +3071,7 @@ fn install_react_chrome(
             let target_sidebar_spacer = if minimal {
                 0
             } else if is_collapsed_pref {
-                52
+                app.preferences.sidebar_collapsed_width as i32
             } else {
                 app.preferences.sidebar_width as i32
             };
@@ -2999,7 +3095,7 @@ fn install_react_chrome(
             let target_sidebar_width = if sidebar_expanded {
                 app.preferences.sidebar_width as i32
             } else {
-                52
+                app.preferences.sidebar_collapsed_width as i32
             };
             if sidebar_visible {
                 if !sidebar_host.is_visible() {
@@ -3010,9 +3106,10 @@ fn install_react_chrome(
                     body_overlay.queue_resize();
                 } else {
                     let current = sidebar_host.width_request();
-                    if current != target_sidebar_width || sidebar_host.allocated_width() != current {
-                        let animated = gtk::Settings::default()
-                            .is_some_and(|s| s.is_gtk_enable_animations());
+                    if current != target_sidebar_width || sidebar_host.allocated_width() != current
+                    {
+                        let animated =
+                            gtk::Settings::default().is_some_and(|s| s.is_gtk_enable_animations());
                         let next = if animated && (target_sidebar_width - current).abs() > 2 {
                             current
                                 + ((target_sidebar_width - current) as f64 * 0.25).round() as i32
@@ -3054,6 +3151,9 @@ fn install_react_chrome(
             changed
         };
         if state_changed {
+            if let Some(root_overlay) = root_overlay_weak.upgrade() {
+                root_overlay.queue_resize();
+            }
             if let Some(views) = views_weak.upgrade() {
                 broadcast_shell_state(&app_rc, &views);
             }
@@ -3111,7 +3211,12 @@ fn is_valid_wallpaper_value(value: &str) -> bool {
 }
 
 fn image_mime_for_path(relative: &str) -> &'static str {
-    match relative.rsplit('.').next().map(|s| s.to_ascii_lowercase()).as_deref() {
+    match relative
+        .rsplit('.')
+        .next()
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
         Some("html") => "text/html; charset=utf-8",
         Some("js") => "text/javascript; charset=utf-8",
         Some("css") => "text/css; charset=utf-8",
@@ -3157,13 +3262,15 @@ fn list_custom_wallpapers() -> Vec<String> {
 }
 
 fn reload_home_tabs(browser: &Rc<RefCell<Browser>>) {
-    let app = browser.borrow();
-    for tab in &app.tabs {
-        if tab.state.url == lumen_browser::HOME_PAGE_URL || tab.state.url == "lumen://home/" {
-            if let Some(view) = tab.view.as_ref() {
-                let _ = view.reload();
-            }
-        }
+    let views = {
+        let app = browser.borrow();
+        app.tabs.iter()
+            .filter(|tab| tab.state.url == lumen_browser::HOME_PAGE_URL || tab.state.url == "lumen://home/")
+            .filter_map(|tab| tab.view.as_ref().map(|view| view.webview().clone()))
+            .collect::<Vec<_>>()
+    };
+    for view in views {
+        view.reload();
     }
 }
 
@@ -3325,9 +3432,6 @@ fn build_shell_view(
 fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserCommand) {
     match command {
         bridge::BrowserCommand::Navigate { url } => {
-            if browser.borrow().settings_open {
-                close_react_settings(browser);
-            }
             browser.borrow().address.set_text(&url);
             navigate_from_address(browser);
         }
@@ -3341,42 +3445,43 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
         bridge::BrowserCommand::TogglePinned { id } => toggle_tab_pinned(browser, id),
         bridge::BrowserCommand::SetTabGroup { id, name } => set_tab_group(browser, id, name),
         bridge::BrowserCommand::ActivateTab { id } => switch_tab(browser, id),
-        bridge::BrowserCommand::Reload { id } => with_tab(browser, id, |tab| {
-            if let Some(view) = tab.view.as_ref() {
-                let _ = view.reload();
+        bridge::BrowserCommand::Reload { id } => {
+            mark_tab_loading(browser, id);
+            if let Some(view) = native_view_for_tab(browser, id) {
+                view.reload();
             }
-        }),
-        bridge::BrowserCommand::Back { id } => with_tab(browser, id, |tab| {
-            if let Some(view) = tab.view.as_ref() {
-                let _ = view.evaluate_script("history.back();");
+        }
+        bridge::BrowserCommand::Back { id } => {
+            if let Some(view) = native_view_for_tab(browser, id) {
+                view.go_back();
             }
-        }),
-        bridge::BrowserCommand::Forward { id } => with_tab(browser, id, |tab| {
-            if let Some(view) = tab.view.as_ref() {
-                let _ = view.evaluate_script("history.forward();");
+        }
+        bridge::BrowserCommand::Forward { id } => {
+            if let Some(view) = native_view_for_tab(browser, id) {
+                view.go_forward();
             }
-        }),
-        bridge::BrowserCommand::Stop { id } => with_tab(browser, id, |tab| {
-            if let Some(view) = tab.view.as_ref() {
-                let _ = view.evaluate_script("window.stop();");
+        }
+        bridge::BrowserCommand::Stop { id } => {
+            if let Some(view) = native_view_for_tab(browser, id) {
+                view.stop_loading();
             }
-        }),
+            let mut app = browser.borrow_mut();
+            if let Some(tab) = app.tabs.iter_mut().find(|tab| tab.id == id) {
+                tab.loading = false;
+            }
+            drop(app);
+            update_loading_overlay(browser);
+            notify_shell(browser);
+        }
         bridge::BrowserCommand::ToggleDevTools => {}
-        bridge::BrowserCommand::OpenSettings => show_react_settings(browser),
+        bridge::BrowserCommand::OpenSettings => open_settings(browser),
         bridge::BrowserCommand::FocusPage => {
-            let active = {
+            {
                 let mut app = browser.borrow_mut();
                 app.chrome_focused = false;
                 app.chrome_popup_open = false;
-                app.active_id
-            };
-            if let Some(id) = active {
-                with_tab(browser, id, |tab| {
-                    if let Some(view) = tab.view.as_ref() {
-                        let _ = view.webview().grab_focus();
-                    }
-                });
             }
+            focus_active_page(browser);
         }
         bridge::BrowserCommand::SetChromeFocus { focused } => {
             browser.borrow_mut().chrome_focused = focused
@@ -3489,7 +3594,7 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
                                 match action {
                                     0 => open_find(&app),
                                     1 => open_tab_search(&app),
-                                    2 => show_react_settings(&app),
+                                    2 => open_settings(&app),
                                     3 => show_privacy(&app),
                                     _ => show_downloads(&app),
                                 }
@@ -3554,7 +3659,7 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
                 }
             }
         }
-        bridge::BrowserCommand::CloseSettings => close_react_settings(browser),
+        bridge::BrowserCommand::CloseSettings => close_settings(browser),
         bridge::BrowserCommand::OpenDownloads => show_downloads(browser),
         bridge::BrowserCommand::CancelDownload { id } => cancel_download(browser, id),
         bridge::BrowserCommand::RetryDownload { id } => retry_download(browser, id),
@@ -3605,6 +3710,11 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
                         .as_u64()
                         .filter(|v| (180..=360).contains(v))
                         .map(|v| app.preferences.sidebar_width = v as u16)
+                        .is_some(),
+                    "sidebarCollapsedWidth" => value
+                        .as_u64()
+                        .filter(|v| (28..=64).contains(v))
+                        .map(|v| app.preferences.sidebar_collapsed_width = v as u16)
                         .is_some(),
                     "addressHover" => value
                         .as_bool()
@@ -3771,11 +3881,12 @@ fn shell_state(browser: &Browser) -> serde_json::Value {
                 "title": tab.state.title,
                 "host": tab.state.url,
                 "url": tab.state.url,
+                "faviconDataUrl": tab.favicon_data_url,
                 "workspaceId": "default",
                 "active": browser.active_id == Some(tab.id),
                 "pinned": tab.state.pinned,
                 "group": tab.state.group,
-                "loading": browser.status.text().contains("Loading")
+                "loading": tab.loading
             })
         })
         .collect();
@@ -3822,7 +3933,11 @@ fn shell_state(browser: &Browser) -> serde_json::Value {
         .find(|t| Some(t.id) == browser.active_id)
         .and_then(|t| t.view.as_ref())
         .is_some_and(|v| v.webview().can_go_forward());
-    let is_loading = browser.status.text().contains("Loading");
+    let is_loading = browser
+        .tabs
+        .iter()
+        .find(|tab| Some(tab.id) == browser.active_id)
+        .is_some_and(|tab| tab.loading);
     let custom_wallpapers = list_custom_wallpapers();
     serde_json::json!({
         "tabs": tabs,
@@ -3836,6 +3951,7 @@ fn shell_state(browser: &Browser) -> serde_json::Value {
         "sidebarRevealed": browser.sidebar_revealed,
         "sidebarHover": browser.preferences.sidebar_hover,
         "sidebarWidth": browser.preferences.sidebar_width,
+        "sidebarCollapsedWidth": browser.preferences.sidebar_collapsed_width,
         "addressHover": browser.preferences.address_hover,
         "minimalChrome": browser.preferences.minimal_chrome,
         "toolbarRevealed": browser.toolbar_revealed,
@@ -3866,54 +3982,44 @@ fn shell_state(browser: &Browser) -> serde_json::Value {
     })
 }
 
-fn show_react_settings(browser: &Rc<RefCell<Browser>>) {
-    let views = browser.borrow().shell_views.clone();
-    let Some(views) = views else { return };
-    {
+fn open_settings(browser: &Rc<RefCell<Browser>>) {
+    let host = {
         let mut app = browser.borrow_mut();
-        app.chrome_focused = false;
-        app.chrome_popup_open = false;
-        app.toolbar_hovered = false;
-        app.sidebar_hovered = false;
-        for tab in &app.tabs {
-            if let Some(view) = tab.view.as_ref() {
-                view.webview().hide();
-            }
+        let Some(host) = app.settings_host.clone() else {
+            drop(app);
+            show_settings(browser);
+            return;
+        };
+        if app.settings_open {
+            return;
         }
-        if let Some(host) = app.settings_host.as_ref() {
-            host.show_all();
-        }
+        app.settings_return_tab = app.active_id;
         app.settings_open = true;
-    }
-    {
-        let borrowed = views.borrow();
-        if let Some(settings) = borrowed.get(2) {
-            settings.webview().grab_focus();
-        }
-    }
+        app.chrome_popup_open = false;
+        host
+    };
+    host.show_all();
+    notify_shell(browser);
+    focus_active_page(browser);
 }
 
-fn close_react_settings(browser: &Rc<RefCell<Browser>>) {
-    let (views, active) = {
-        let app = browser.borrow();
-        (app.shell_views.clone(), app.active_id)
-    };
-    if let Some(views) = views {
-        if let Some(settings) = views.borrow().get(2) {
-            settings.webview().hide();
-        }
-    }
-    if let Some(id) = active {
+fn close_settings(browser: &Rc<RefCell<Browser>>) {
+    let (host, return_tab, active_tab) = {
         let mut app = browser.borrow_mut();
+        if !app.settings_open {
+            return;
+        }
         app.settings_open = false;
-        if let Some(host) = app.settings_host.as_ref() {
-            host.hide();
-        }
-        if let Some(tab) = app.tabs.iter().find(|tab| tab.id == id) {
-            if let Some(view) = tab.view.as_ref() {
-                view.webview().show();
-            }
-        }
+        (app.settings_host.clone(), app.settings_return_tab.take(), app.active_id)
+    };
+    if let Some(host) = host {
+        host.hide();
+    }
+    if let Some(id) = return_tab.filter(|id| Some(*id) != active_tab) {
+        switch_tab(browser, id);
+    } else {
+        notify_shell(browser);
+        focus_active_page(browser);
     }
 }
 
@@ -3924,6 +4030,40 @@ fn broadcast_shell_state(browser: &Rc<RefCell<Browser>>, views: &Rc<RefCell<Vec<
     for view in views.borrow().iter() {
         let _ = view.evaluate_script(&script);
     }
+}
+
+fn update_loading_overlay(browser: &Rc<RefCell<Browser>>) {
+    let (bar, loading, progress) = {
+        let app = browser.borrow();
+        let active = app.tabs.iter().find(|tab| Some(tab.id) == app.active_id);
+        (
+            app.loading_bar.clone(),
+            active.is_some_and(|tab| tab.loading),
+            active.map(|tab| tab.load_progress).unwrap_or(0.0),
+        )
+    };
+    if let Some(bar) = bar {
+        if loading {
+            bar.set_fraction(progress.clamp(0.06, 0.95));
+            bar.show();
+        } else {
+            bar.hide();
+        }
+    }
+}
+
+fn mark_tab_loading(browser: &Rc<RefCell<Browser>>, id: u64) {
+    let mut app = browser.borrow_mut();
+    if let Some(tab) = app.tabs.iter_mut().find(|tab| tab.id == id) {
+        if tab.state.url == lumen_browser::SETTINGS_PAGE_URL {
+            return;
+        }
+        tab.loading = true;
+        tab.load_progress = 0.06;
+    }
+    drop(app);
+    update_loading_overlay(browser);
+    notify_shell(browser);
 }
 
 fn notify_shell(browser: &Rc<RefCell<Browser>>) {
@@ -4490,10 +4630,16 @@ fn search_engine_svg(provider: &str) -> &'static str {
 }
 
 fn home_wallpaper_path(spec: &str) -> Option<String> {
-    if let Some(name) = spec.strip_prefix("preset:").and_then(safe_wallpaper_filename) {
+    if let Some(name) = spec
+        .strip_prefix("preset:")
+        .and_then(safe_wallpaper_filename)
+    {
         return Some(format!("wallpapers/{name}"));
     }
-    if let Some(name) = spec.strip_prefix("custom:").and_then(safe_wallpaper_filename) {
+    if let Some(name) = spec
+        .strip_prefix("custom:")
+        .and_then(safe_wallpaper_filename)
+    {
         return Some(format!("custom-wallpapers/{name}"));
     }
     None
@@ -4529,13 +4675,12 @@ fn render_home_page(browser: &Rc<RefCell<Browser>>) -> String {
         } else {
             app.preferences.home_favorites_mode.clone()
         };
-        let hist_mode = if !app.preferences.home_show_history
-            && app.preferences.home_history_mode == "hover"
-        {
-            "off".to_string()
-        } else {
-            app.preferences.home_history_mode.clone()
-        };
+        let hist_mode =
+            if !app.preferences.home_show_history && app.preferences.home_history_mode == "hover" {
+                "off".to_string()
+            } else {
+                app.preferences.home_history_mode.clone()
+            };
         (
             app.preferences.theme.clone(),
             app.preferences.accent.clone(),
@@ -4578,7 +4723,10 @@ fn render_home_page(browser: &Rc<RefCell<Browser>>) -> String {
             links.push((engine_name.to_string(), search_home_url(&provider)));
             links.push(("GitHub".to_string(), "https://github.com/".to_string()));
             links.push(("Docs.rs".to_string(), "https://docs.rs/".to_string()));
-            links.push(("Wikipedia".to_string(), "https://www.wikipedia.org/".to_string()));
+            links.push((
+                "Wikipedia".to_string(),
+                "https://www.wikipedia.org/".to_string(),
+            ));
         }
         let tiles = links
             .into_iter()
@@ -4728,9 +4876,8 @@ fn render_home_page(browser: &Rc<RefCell<Browser>>) -> String {
         (String::new(), String::new())
     };
 
-    let provider_json = serde_json::to_string(&provider).unwrap_or_else(|_| {
-        serde_json::to_string(lumen_browser::DEFAULT_SEARCH_PROVIDER).unwrap()
-    });
+    let provider_json = serde_json::to_string(&provider)
+        .unwrap_or_else(|_| serde_json::to_string(lumen_browser::DEFAULT_SEARCH_PROVIDER).unwrap());
     let badge_text = if is_private {
         "Lumen · Private"
     } else {
@@ -5369,11 +5516,19 @@ fn build_view(browser: &Rc<RefCell<Browser>>, id: u64, url: &str, content: &gtk:
         })
         .with_on_page_load_handler(move |event, loaded_url| {
             if let wry::PageLoadEvent::Started = event {
-                let app = app_for_page.borrow();
+                let mut app = app_for_page.borrow_mut();
+                if let Some(tab) = app.tabs.iter_mut().find(|tab| tab.id == id) {
+                    tab.loading = true;
+                    tab.load_progress = 0.06;
+                    if site_key(&tab.state.url) != site_key(&loaded_url) {
+                        tab.favicon_data_url = None;
+                    }
+                }
                 if app.active_id == Some(id) {
                     app.status.set_text("Loading…");
                 }
                 drop(app);
+                update_loading_overlay(&app_for_page);
                 notify_shell(&app_for_page);
                 return;
             }
@@ -5404,6 +5559,8 @@ fn build_view(browser: &Rc<RefCell<Browser>>, id: u64, url: &str, content: &gtk:
                     };
                 }
                 if let Some(tab) = app.tabs.iter_mut().find(|tab| tab.id == id) {
+                    tab.loading = false;
+                    tab.load_progress = 1.0;
                     tab.state.url = loaded_url.clone();
                     tab.state.residency = TabResidency::Live;
                 }
@@ -5467,6 +5624,7 @@ fn build_view(browser: &Rc<RefCell<Browser>>, id: u64, url: &str, content: &gtk:
                     }
                 }
                 drop(app);
+                update_loading_overlay(&app_for_page);
                 notify_shell(&app_for_page);
             }
         })
@@ -5518,10 +5676,75 @@ fn build_view(browser: &Rc<RefCell<Browser>>, id: u64, url: &str, content: &gtk:
         .build_gtk(content)
         .expect("create WebKitGTK tab view");
     let native = view.webview();
+    let app_for_progress = Rc::clone(browser);
+    native.connect_estimated_load_progress_notify(move |webview| {
+        let progress = webview.estimated_load_progress();
+        let changed = {
+            let mut app = app_for_progress.borrow_mut();
+            if let Some(tab) = app.tabs.iter_mut().find(|tab| tab.id == id) {
+                if tab.loading && (tab.load_progress - progress).abs() >= 0.01 {
+                    tab.load_progress = progress;
+                    app.active_id == Some(id)
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        };
+        if changed {
+            update_loading_overlay(&app_for_progress);
+        }
+    });
+    let app_for_hover = Rc::clone(browser);
+    native.connect_mouse_target_changed(move |_, hit, _| {
+        let link = if hit.context_is_link() {
+            hit.link_uri().map(|url| url.to_string())
+        } else {
+            None
+        };
+        let preview = {
+            let app = app_for_hover.borrow();
+            if app.active_id == Some(id) {
+                app.hovered_link.clone()
+            } else {
+                None
+            }
+        };
+        if let Some(preview) = preview {
+            if let Some(link) = link {
+                if preview.text().as_str() != link {
+                    preview.set_text(&link);
+                    preview.set_tooltip_text(Some(&link));
+                }
+                preview.show();
+            } else {
+                preview.hide();
+            }
+        }
+    });
     if let Some(context) = native.context() {
+        context.set_favicon_database_directory(None);
         let app = Rc::clone(browser);
         context.connect_download_started(move |_, download| track_download(&app, download));
     }
+    let app_for_favicon = Rc::clone(browser);
+    native.connect_favicon_notify(move |webview| {
+        let favicon_data_url = webview.favicon().and_then(|surface| {
+            let mut png = Vec::new();
+            surface.write_to_png(&mut png).ok()?;
+            Some(format!(
+                "data:image/png;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(png)
+            ))
+        });
+        let mut app = app_for_favicon.borrow_mut();
+        if let Some(tab) = app.tabs.iter_mut().find(|tab| tab.id == id) {
+            tab.favicon_data_url = favicon_data_url;
+        }
+        drop(app);
+        notify_shell(&app_for_favicon);
+    });
     native.set_zoom_level(zoom_for_url(browser, url));
     native.connect_permission_request(|_, request| {
         request.deny();
@@ -5545,7 +5768,9 @@ fn build_view(browser: &Rc<RefCell<Browser>>, id: u64, url: &str, content: &gtk:
     if privacy_for_url {
         install_controlled_privacy_filter(&native);
     }
-    let _ = view.load_url(url);
+    if url != lumen_browser::SETTINGS_PAGE_URL {
+        let _ = view.load_url(url);
+    }
     view
 }
 
@@ -5665,11 +5890,9 @@ fn discard_tab(browser: &Rc<RefCell<Browser>>, id: u64, message: &str) {
     let mut app = browser.borrow_mut();
     app.find_connected.remove(&id);
     let content = app.content.clone();
+    let mut removed_view = None;
     if let Some(tab) = app.tabs.iter_mut().find(|tab| tab.id == id) {
-        if let Some(view) = tab.view.take() {
-            content.remove(&view.webview());
-            drop(view);
-        }
+        removed_view = tab.view.take();
         tab.state.residency = TabResidency::Discarded;
     }
     if let Some(tab) = app.session.tabs.iter_mut().find(|tab| tab.id == id) {
@@ -5677,8 +5900,16 @@ fn discard_tab(browser: &Rc<RefCell<Browser>>, id: u64, message: &str) {
     }
     persist_session(&app);
     app.status.set_text(message);
+    drop(app);
+    if let Some(view) = removed_view {
+        content.remove(&view.webview());
+    }
+    notify_shell(browser);
 }
 fn close_tab(browser: &Rc<RefCell<Browser>>, id: u64) {
+    if browser.borrow().settings_open {
+        close_settings(browser);
+    }
     let mut app = browser.borrow_mut();
     if app.tabs.len() == 1 {
         app.status.set_text("Cannot close the final tab");
@@ -5700,17 +5931,20 @@ fn close_tab(browser: &Rc<RefCell<Browser>>, id: u64) {
     if app.closed_tabs.len() > 20 {
         app.closed_tabs.remove(0);
     }
-    if let Some(view) = closed.view {
-        app.content.remove(&view.webview());
-        drop(view);
-    }
-    app.tab_bar.remove(&closed.tab_container);
     app.session.close_tab(index);
     persist_session(&app);
-    if was_active {
-        let replacement = app.tabs[index.saturating_sub(1)].id;
-        drop(app);
+    let replacement = was_active.then(|| app.tabs[index.saturating_sub(1)].id);
+    let content = app.content.clone();
+    let tab_bar = app.tab_bar.clone();
+    drop(app);
+    if let Some(view) = closed.view {
+        content.remove(&view.webview());
+    }
+    tab_bar.remove(&closed.tab_container);
+    if let Some(replacement) = replacement {
         switch_tab(browser, replacement);
+    } else {
+        notify_shell(browser);
     }
 }
 
@@ -5767,6 +6001,34 @@ fn with_active(browser: &Rc<RefCell<Browser>>, action: impl FnOnce(&Tab)) {
     }
 }
 
+fn native_view_for_tab(browser: &Rc<RefCell<Browser>>, id: u64) -> Option<webkit2gtk::WebView> {
+    let app = browser.borrow();
+    app.tabs
+        .iter()
+        .find(|tab| tab.id == id)
+        .and_then(|tab| tab.view.as_ref())
+        .map(|view| view.webview().clone())
+}
+
+fn focus_active_page(browser: &Rc<RefCell<Browser>>) {
+    let (active, settings_open, shell_views) = {
+        let app = browser.borrow();
+        (app.active_id, app.settings_open, app.shell_views.clone())
+    };
+    let view = if settings_open {
+        shell_views.and_then(|views| views.borrow().get(2).map(|view| view.webview().clone()))
+    } else {
+        active.and_then(|id| native_view_for_tab(browser, id))
+    };
+    if let Some(view) = view {
+        gtk::glib::idle_add_local_once(move || {
+            if view.is_visible() {
+                view.grab_focus();
+            }
+        });
+    }
+}
+
 fn with_tab(browser: &Rc<RefCell<Browser>>, id: u64, action: impl FnOnce(&Tab)) {
     let app = browser.borrow();
     if let Some(tab) = app.tabs.iter().find(|tab| tab.id == id) {
@@ -5785,6 +6047,10 @@ fn navigate_from_address(browser: &Rc<RefCell<Browser>>) {
             return;
         }
     };
+    if address == lumen_browser::SETTINGS_PAGE_URL {
+        open_settings(browser);
+        return;
+    }
     if !allowed_navigation(&address) {
         browser.borrow().status.set_text(if network_enabled() {
             "Navigation blocked: only HTTPS and localhost are allowed"
@@ -5794,15 +6060,21 @@ fn navigate_from_address(browser: &Rc<RefCell<Browser>>) {
         return;
     }
     browser.borrow().status.set_text("Loading…");
-    with_active(browser, |tab| {
-        if let Some(view) = tab.view.as_ref() {
-            let _ = view.load_url(&address);
-            let _ = view.focus();
-        }
-    });
+    if browser.borrow().settings_open {
+        close_settings(browser);
+    }
+    let active_id = browser.borrow().active_id;
+    if let Some(view) = active_id.and_then(|id| native_view_for_tab(browser, id)) {
+        view.load_uri(&address);
+    }
+    focus_active_page(browser);
 }
 fn allowed_navigation(url: &str) -> bool {
-    if url == lumen_browser::HOME_PAGE_URL || url == "lumen://home/" {
+    if url == lumen_browser::HOME_PAGE_URL
+        || url == "lumen://home/"
+        || url == lumen_browser::SETTINGS_PAGE_URL
+        || url == "lumen://settings/"
+    {
         return true;
     }
     if url.starts_with("file://") {

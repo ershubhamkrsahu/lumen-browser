@@ -41,10 +41,12 @@ samples=[]
 def check(label):
     park()
     time.sleep(.8)
+    assert pathlib.Path(f'/proc/{pid}').exists(), f'browser exited during {label}'
     a=bounds(); h=named(a,'lumen-toolbar-host'); rail=named(a,'lumen-sidebar-host'); settings=named(a,'lumen-settings-host')
     assert h['visible'] and h['height']==TOOLBAR, (label,h)
     assert rail['visible'] and rail['y']==settings['y']==h['y']+TOOLBAR, (label,rail,settings)
     assert rail['height']==settings['height']==a[0]['height']-settings['y'], (label,a[0],settings)
+    assert settings['visible'] and settings['width'] > 100, (label,settings)
     dom=[]
     for i,host in enumerate([h,rail,settings]):
         d=json.loads((p/f'bounds.dom{i}').read_text()); r=d['root']; web=next(v for v in a if v['type']=='WebKitWebView' and descendant(a,v,host['id']))
@@ -52,7 +54,7 @@ def check(label):
         r['x']+=web['x'];r['y']+=web['y'];dom.append(d)
     assert dom[0]['root']['height']==TOOLBAR
     assert dom[2]['root']['y']==settings['y'] and dom[2]['root']['height']==settings['height']
-    assert dom[0]['address']==url, 'Settings is an overlay; retain active tab URL'
+    assert dom[0]['address']==url, 'Settings must retain the active page URL'
     snapshot={'label':label,'native':a,'dom':dom,'client':next(c for c in clients() if c['pid']==pid)}
     samples.append(snapshot);(OUT/(label+'.json')).write_text(json.dumps(snapshot,indent=2))
     print(label, 'window',a[0]['width'],a[0]['height'],'header',h['x'],h['y'],h['width'],h['height'],'rail',rail['width'],'content',settings['x'],settings['y'],settings['width'],settings['height'],flush=True)
@@ -72,7 +74,7 @@ try:
     park()
     time.sleep(2)
     command({'type':'openSettings'});pref('sidebarCollapsed',True)
-    a=check('tiled-translucent');assert named(a,'lumen-sidebar-host')['width']==52
+    a=check('tiled-translucent');assert named(a,'lumen-sidebar-host')['width']==36
     pref('transparency',False);b=check('tiled-opaque')
     pref('transparency',True);c=check('tiled-restored')
     for n in ['lumen-toolbar-host','lumen-settings-host','lumen-sidebar-host']:

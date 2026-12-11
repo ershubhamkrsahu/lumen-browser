@@ -514,6 +514,7 @@ function SettingsChrome({ state, bridge }: { state: BrowserState; bridge: Browse
     set('sidebarCollapsed', false);
     set('sidebarHover', false);
     set('sidebarWidth', 240);
+    set('sidebarCollapsedWidth', 36);
     set('addressHover', false);
     set('minimalChrome', false);
     set('cornerRadius', 10);
@@ -747,6 +748,12 @@ function SettingsChrome({ state, bridge }: { state: BrowserState; bridge: Browse
                 format={(value) => `${value}px`}
               />
             </SettingsRow>
+            <SettingsRow label="Collapsed rail width" description="Width of the sidebar when collapsed.">
+              <Stepper label="Collapsed rail width" min={28} max={64} step={4}
+                value={state.sidebarCollapsedWidth ?? 36}
+                onChange={(value) => set('sidebarCollapsedWidth', value)}
+                format={(value) => `${value}px`} />
+            </SettingsRow>
             <SettingsRow label="Expand collapsed sidebar on hover" description="Reveals the sidebar temporarily while the rail is collapsed.">
               <Switch checked={!!state.sidebarHover} onChange={(value) => set('sidebarHover', value)} label="Expand collapsed sidebar on hover" />
             </SettingsRow>
@@ -918,6 +925,20 @@ function ToolbarChrome({ state, bridge }: { state: BrowserState; bridge: Browser
   );
 }
 
+function faviconSeed(host: string): number {
+  return Array.from(host).reduce((hash, char) => (hash * 31 + char.charCodeAt(0)) % 360, 0);
+}
+
+function TabFavicon({ tab }: { tab: BrowserTab }) {
+  if (tab.url.startsWith('lumen://settings')) return <Icon as={Settings} size="xs" />;
+  if (tab.url.startsWith('lumen://home')) return <Icon as={Sparkles} size="xs" />;
+  if (tab.faviconDataUrl) return <img src={tab.faviconDataUrl} alt="" />;
+  let host = '';
+  try { host = new URL(tab.url).hostname.replace(/^www\./, ''); } catch { /* local page */ }
+  if (!host) return <Icon as={Globe} size="xs" />;
+  return <span className="favicon-fallback" style={{ '--favicon-seed': faviconSeed(host) } as CSSProperties} aria-hidden="true">{host[0].toUpperCase()}</span>;
+}
+
 function TabItem({ tab, bridge, onActivate, onClose }: { tab: BrowserTab; bridge: BrowserBridge; onActivate: () => void; onClose: () => void }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [groupEntryOpen, setGroupEntryOpen] = useState(false);
@@ -969,8 +990,8 @@ function TabItem({ tab, bridge, onActivate, onClose }: { tab: BrowserTab; bridge
   };
   return (
     <div className={`tab-item ${tab.active ? 'active' : ''} ${tab.status ?? ''}`} ref={itemRef}>
-      <button className="tab-main" onClick={onActivate}>
-        <span className="favicon"><Icon as={Globe} size="xs" /></span>
+      <button className="tab-main" onClick={onActivate} title={tab.title} aria-label={tab.title}>
+        <span className="favicon"><TabFavicon tab={tab} /></span>
         <span className="tab-title">{tab.title}</span>
         {tab.pinned ? <span className="pin-marker" aria-label="Pinned">•</span> : null}
         {tab.status === 'audio' ? <Icon as={AudioLines} size="xs" /> : null}

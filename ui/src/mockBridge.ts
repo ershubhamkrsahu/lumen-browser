@@ -62,6 +62,7 @@ export class MockBridge implements BrowserBridge {
         else if (key === 'sidebarCollapsed') this.state.sidebarCollapsed = Boolean(command.value);
         else if (key === 'sidebarHover') this.state.sidebarHover = Boolean(command.value);
         else if (key === 'sidebarWidth') this.state.sidebarWidth = Number(command.value);
+        else if (key === 'sidebarCollapsedWidth') this.state.sidebarCollapsedWidth = Number(command.value);
         else if (key === 'addressHover') this.state.addressHover = Boolean(command.value);
         else if (key === 'minimalChrome' || command.key === 'minimalLumen') this.state.minimalChrome = Boolean(command.value);
         else if (key === 'cornerRadius') this.state.cornerRadius = Number(command.value);

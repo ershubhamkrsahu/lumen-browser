@@ -191,9 +191,12 @@
 }
 
 .tab-title {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   white-space: nowrap;
-  mask-image: linear-gradient(to right, black 82%, transparent 100%);
+  text-align: left;
+  text-overflow: ellipsis;
 }
 
 .favicon {

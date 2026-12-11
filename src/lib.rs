@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 
 pub const DEFAULT_SEARCH_PROVIDER: &str = "https://duckduckgo.com/?q={query}";
 pub const HOME_PAGE_URL: &str = "lumen://home";
+pub const SETTINGS_PAGE_URL: &str = "lumen://settings";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Preferences {
@@ -485,6 +486,9 @@ pub fn normalize_address(input: &str, search_provider: &str) -> Result<String, S
     }
     if input == HOME_PAGE_URL || input == "lumen://home/" {
         return Ok(HOME_PAGE_URL.to_string());
+    }
+    if input == SETTINGS_PAGE_URL || input == "lumen://settings/" {
+        return Ok(SETTINGS_PAGE_URL.to_string());
     }
     if input.starts_with("https://") || input.starts_with("http://") || input.starts_with("file://")
     {
