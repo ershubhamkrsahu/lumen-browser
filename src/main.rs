@@ -3560,6 +3560,12 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
                     popup.set_modal(true);
                     popup.style_context().add_class("lumen-main-menu");
                     apply_native_widget_theme(&popup, &browser.borrow().preferences);
+                    popup.set_pointing_to(&gtk::gdk::Rectangle::new(
+                        widget.allocated_width() - 40,
+                        40,
+                        28,
+                        16,
+                    ));
                     let app = Rc::downgrade(browser);
                     popup.connect_closed(move |_| {
                         if std::env::var_os("LUMEN_TRACE_POINTER").is_some() {
