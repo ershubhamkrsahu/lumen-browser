@@ -3572,12 +3572,6 @@ fn apply_shell_command(browser: &Rc<RefCell<Browser>>, command: bridge::BrowserC
                             app.toolbar_hovered = false;
                         }
                     });
-                    popup.set_pointing_to(&gtk::gdk::Rectangle::new(
-                        widget.allocated_width() - 40,
-                        40,
-                        28,
-                        16,
-                    ));
                     let items = gtk::Box::new(gtk::Orientation::Vertical, 4);
                     let mut first_action = None;
                     for (label, action) in [
