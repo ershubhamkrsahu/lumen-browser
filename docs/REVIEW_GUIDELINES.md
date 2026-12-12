@@ -1,0 +1,24 @@
+# Pull request review guidelines
+
+Reviewers should evaluate the change against the issue and current browser behavior, not only whether it compiles.
+
+## Review areas
+
+- **Scope and correctness:** focused diff, expected behavior, edge cases, errors, and no unrelated changes.
+- **Architecture:** clear responsibilities, dependency direction, state ownership, minimal public surface, and no competing abstractions.
+- **Rust/native integration:** ownership and lifetimes, GTK main-thread constraints, callback ordering, WebKitGTK lifecycle, cleanup, and actionable error handling.
+- **React/TypeScript:** component identity, state/effect lifecycle, listener cleanup, IPC boundaries, useful types, and reuse of existing UI primitives.
+- **Security and privacy:** URL and IPC validation, filesystem access, sandbox, TLS, permissions, private-profile separation, storage formats, and sensitive logging.
+- **Performance:** reproducible workloads and measurements for material claims; do not infer gains from a successful build.
+- **Accessibility and visual consistency:** keyboard/focus behavior, labels, contrast, reduced motion, themes, and consistency with the current interface.
+- **Tests and docs:** relevant tests actually run, limitations recorded, and docs reflect the implementation.
+- **Mandatory video:** accessible, genuine, relevant to this exact submitted revision, and sufficient to demonstrate the changes. Screenshots do not substitute.
+
+## Do not merge when
+
+- The mandatory video is missing, inaccessible, or does not demonstrate the submitted change.
+- Required validation fails or unresolved regressions/security/privacy concerns remain.
+- A dependency is unnecessary, a security boundary was weakened without review, or stored data compatibility is unexplained.
+- Significant architecture concerns, unresolved review comments, or required approval remain.
+
+Automated PR validation only checks description structure and video URL shape. It does not establish video relevance or accessibility. Maintainers must open the video and review the content. The repository currently has a single verified maintainer account; independent approval may not be available. CODEOWNERS requests ownership but does not itself enforce approval. Any branch-rule limitation must be stated rather than bypassed.
