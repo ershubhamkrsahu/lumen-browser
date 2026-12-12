@@ -1,0 +1,55 @@
+name: UI/UX proposal
+description: Discuss a browser interface or interaction proposal before implementation.
+title: "[UI/UX]: "
+labels: [ui/ux, design]
+body:
+  - type: textarea
+    id: area
+    attributes:
+      label: Affected interface area
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Current design or interaction problem
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed design and interaction
+    validations:
+      required: true
+  - type: textarea
+    id: references
+    attributes:
+      label: Design references or mockups
+      description: Optional. Redact private information from all attachments.
+    validations:
+      required: false
+  - type: textarea
+    id: animations
+    attributes:
+      label: Animation and transition requirements
+    validations:
+      required: false
+  - type: textarea
+    id: accessibility
+    attributes:
+      label: Accessibility considerations
+    validations:
+      required: true
+  - type: textarea
+    id: themes
+    attributes:
+      label: Theme compatibility
+      description: Explain light, dark, and system theme behavior where applicable.
+    validations:
+      required: true
+  - type: textarea
+    id: responsive
+    attributes:
+      label: Responsive behavior
+    validations:
+      required: false

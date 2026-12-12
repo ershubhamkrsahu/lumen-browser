@@ -1,0 +1,9 @@
+# Ownership requests review; CODEOWNERS alone does not require approval.
+* @ershubhamkrsahu
+/src/ @ershubhamkrsahu
+/ui/src/ @ershubhamkrsahu
+/.github/ @ershubhamkrsahu
+/Cargo.toml @ershubhamkrsahu
+/Cargo.lock @ershubhamkrsahu
+/ui/package.json @ershubhamkrsahu
+/ui/bun.lock @ershubhamkrsahu

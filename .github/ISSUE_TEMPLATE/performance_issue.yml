@@ -1,0 +1,50 @@
+name: Performance issue
+description: Report a reproducible CPU, memory, startup, or responsiveness problem.
+title: "[Performance]: "
+labels: [performance]
+body:
+  - type: textarea
+    id: observation
+    attributes:
+      label: Observed performance problem
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction steps and workload
+      description: Include site/workload, duration, and tab count. Avoid personal browsing data.
+    validations:
+      required: true
+  - type: textarea
+    id: methodology
+    attributes:
+      label: Measurement methodology
+      description: Include tools, sampling interval, warm/cold state, and how runs were compared.
+    validations:
+      required: true
+  - type: textarea
+    id: measurements
+    attributes:
+      label: CPU and memory measurements
+      description: Include units, hardware, and repeated-run variability where available.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Lumen version or commit
+    validations:
+      required: true
+  - type: input
+    id: hardware
+    attributes:
+      label: Hardware
+    validations:
+      required: false
+  - type: textarea
+    id: additional
+    attributes:
+      label: Additional context
+    validations:
+      required: false
