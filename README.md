@@ -55,6 +55,14 @@ Run with local fixtures and React chrome:
 ./target/release/lumen-browser --local-fixtures --react-native
 ```
 
+For a physical Hyprland check with a disposable profile, use the isolated acceptance launcher. It refuses to start while another Lumen process is running and keeps network navigation disabled:
+
+```sh
+./scripts/accept-hyprland-isolated.sh
+```
+
+It also accepts a release binary path for comparing another worktree. See [the manual acceptance checklist](docs/MANUAL_HYPRLAND_ACCEPTANCE.md).
+
 Install a user-local launcher and packaged UI:
 
 ```sh
