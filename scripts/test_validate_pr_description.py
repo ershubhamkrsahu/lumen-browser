@@ -87,7 +87,10 @@ class PullRequestDescriptionTests(unittest.TestCase):
         self.assertEqual(validate("docs: update contribution policy", exempt_body(), author_login="ershubhamkrsahu", author_association="OWNER", permission="admin"), [])
 
     def test_authorized_maintainer_role_is_exempt(self):
-        self.assertEqual(validate("docs: update contribution policy", exempt_body(), author_login="trusted-maintainer", author_association="COLLABORATOR", permission="maintain"), [])
+        self.assertEqual(validate("docs: update contribution policy", exempt_body(), author_login="trusted-maintainer", author_association="COLLABORATOR", permission="write", role_name="maintain"), [])
+
+    def test_write_role_without_maintainer_role_name_is_not_exempt(self):
+        self.assertTrue(validate("docs: update contribution policy", exempt_body(), author_login="outside-contributor", permission="write", role_name="write"))
 
     def test_external_contributor_must_provide_video(self):
         self.assertTrue(validate("docs: update contribution policy", valid_body(""), author_login="outside-contributor"))

@@ -104,13 +104,14 @@ def validate_video_url(url: str) -> str | None:
     return None
 
 
-def video_exempt(login: str, author_association: str, permission: str) -> bool:
+def video_exempt(login: str, author_association: str, permission: str, role_name: str) -> bool:
     login = login.lower()
     association = author_association.upper()
     permission = permission.lower()
+    role_name = role_name.lower()
     if login == OWNER_LOGIN:
         return association == "OWNER" and permission == "admin"
-    return permission in {"admin", "maintain"}
+    return permission == "admin" or role_name == "maintain"
 
 
 def validate(
@@ -120,6 +121,7 @@ def validate(
     author_login: str = "",
     author_association: str = "",
     permission: str = "",
+    role_name: str = "",
 ) -> list[str]:
     errors: list[str] = []
     normalized_title = title.strip()
@@ -161,7 +163,7 @@ def validate(
             errors.append(f"Complete the Environment field: {field}.")
 
     lower_body = body.lower()
-    exempt = video_exempt(author_login, author_association, permission)
+    exempt = video_exempt(author_login, author_association, permission, role_name)
     acknowledgments = REQUIRED_ACKNOWLEDGMENTS
     if exempt:
         acknowledgments = tuple(item for item in acknowledgments if item not in VIDEO_ACKNOWLEDGMENTS)
@@ -190,6 +192,7 @@ def main() -> int:
         author_login=os.environ.get("PR_AUTHOR", ""),
         author_association=os.environ.get("PR_AUTHOR_ASSOCIATION", ""),
         permission=os.environ.get("PR_AUTHOR_PERMISSION", ""),
+        role_name=os.environ.get("PR_AUTHOR_ROLE_NAME", ""),
     )
     if errors:
         print("Pull request description needs attention:", file=sys.stderr)
@@ -200,6 +203,7 @@ def main() -> int:
         os.environ.get("PR_AUTHOR", ""),
         os.environ.get("PR_AUTHOR_ASSOCIATION", ""),
         os.environ.get("PR_AUTHOR_PERMISSION", ""),
+        os.environ.get("PR_AUTHOR_ROLE_NAME", ""),
     ):
         print("Pull request description is valid; trusted repository permission exempts its author from the video requirement.")
     else:
