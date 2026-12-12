@@ -33,9 +33,10 @@ Describe affected modules, interfaces, dependencies, and state ownership, or exp
 
 ## Mandatory video demonstration
 
-**A video demonstration is mandatory for every pull request. Pull requests without a video will not be merged.** A screenshot is not a substitute.
+**External contributors must provide a video demonstration for every pull request. The verified repository owner and explicitly authorized maintainers are exempt from this video requirement and may include a video voluntarily. All other requirements apply to everyone.** A screenshot is not a substitute when a video is required.
 
-Video URL: https://
+Video URL:
+<!-- External contributors: add an accessible HTTPS video URL. Exempt maintainers may leave this blank. -->
 
 Use an accessible video attachment/hosting link and follow [the video guide](../docs/VIDEO_SUBMISSION_GUIDE.md). The workflow checks only the URL's shape; maintainers must verify access, relevance, and authenticity.
 
@@ -76,7 +77,7 @@ Describe potential security/privacy implications or state why none are expected.
 - [ ] I have updated documentation where necessary or explained why not.
 - [ ] I have reviewed my own changes.
 - [ ] I have checked for security and privacy concerns.
-- [ ] I have attached the mandatory demonstration video.
-- [ ] My video is accessible to maintainers.
+- [ ] I have attached the required demonstration video, or I am exempt as verified by repository permissions.
+- [ ] My video is accessible to maintainers, if a video is required or provided.
 - [ ] My changes do not contain sensitive information.
 - [ ] I have disclosed limitations and unverified behavior.

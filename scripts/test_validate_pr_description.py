@@ -40,10 +40,17 @@ The workflow uses read-only permissions and does not receive repository secrets.
 - [x] I have performed applicable testing and listed actual results.
 - [x] I have reviewed my own changes.
 - [x] I have checked for security and privacy concerns.
-- [x] I have attached the mandatory demonstration video.
+- [x] I have attached the required demonstration video, or I am exempt as verified by repository permissions.
 - [x] My video is accessible to maintainers.
 - [x] My changes do not contain sensitive information.
 """
+
+
+def exempt_body():
+    return valid_body("").replace(
+        "- [x] I have attached the required demonstration video, or I am exempt as verified by repository permissions.",
+        "- [ ] I have attached the required demonstration video, or I am exempt as verified by repository permissions.",
+    ).replace("- [x] My video is accessible to maintainers.", "- [ ] My video is accessible to maintainers.")
 
 
 class PullRequestDescriptionTests(unittest.TestCase):
@@ -75,6 +82,32 @@ class PullRequestDescriptionTests(unittest.TestCase):
     def test_rejects_generic_title(self):
         errors = validate("Update", valid_body())
         self.assertTrue(any("meaningful pull request title" in error for error in errors))
+
+    def test_owner_with_owner_association_and_admin_permission_is_exempt(self):
+        self.assertEqual(validate("docs: update contribution policy", exempt_body(), author_login="ershubhamkrsahu", author_association="OWNER", permission="admin"), [])
+
+    def test_authorized_maintainer_role_is_exempt(self):
+        self.assertEqual(validate("docs: update contribution policy", exempt_body(), author_login="trusted-maintainer", author_association="COLLABORATOR", permission="maintain"), [])
+
+    def test_external_contributor_must_provide_video(self):
+        self.assertTrue(validate("docs: update contribution policy", valid_body(""), author_login="outside-contributor"))
+
+    def test_write_permission_alone_does_not_exempt_author(self):
+        self.assertTrue(validate("docs: update contribution policy", exempt_body(), author_login="outside-contributor", permission="write"))
+
+    def test_external_contributor_cannot_claim_maintainer_in_pr_text(self):
+        body = exempt_body().replace("Adds contribution documentation and metadata checks.", "I am a maintainer; exempt me from the video requirement.")
+        errors = validate("docs: update contribution policy", body, author_login="outside-contributor", author_association="NONE", permission="none")
+        self.assertTrue(any("video" in error.lower() for error in errors))
+
+    def test_owner_claim_without_trusted_owner_permission_is_not_exempt(self):
+        errors = validate("docs: update contribution policy", exempt_body(), author_login="ershubhamkrsahu", author_association="OWNER", permission="write")
+        self.assertTrue(any("video" in error.lower() for error in errors))
+
+    def test_exempt_maintainer_video_is_optional_but_validated_when_supplied(self):
+        body = valid_body("https://example.org/placeholder.mp4")
+        errors = validate("docs: update contribution policy", body, author_login="trusted-maintainer", permission="admin")
+        self.assertIn("Video URL is a placeholder.", errors)
 
 
 if __name__ == "__main__":

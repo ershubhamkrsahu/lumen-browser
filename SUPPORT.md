@@ -9,4 +9,4 @@ Lumen is an early-development Linux browser prototype, not a production-ready ge
 - **Security vulnerabilities:** follow [SECURITY.md](SECURITY.md); do not post exploit details publicly.
 - **Conduct concerns:** use the private reporting route in [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), not a public issue.
 
-Pull requests are for reviewed changes and must include the required video. Do not use a PR as a substitute for a bug report or support request.
+Pull requests are for reviewed changes. External contributors must include the required video; the verified repository owner and explicitly authorized maintainers are exempt from that video requirement. Do not use a PR as a substitute for a bug report or support request.

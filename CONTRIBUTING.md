@@ -67,13 +67,13 @@ git push -u origin YOUR_BRANCH
 gh pr create --repo ershubhamkrsahu/lumen-browser --base main --head YOUR_GITHUB_USERNAME:YOUR_BRANCH
 ```
 
-Complete every section in the pull request template. **Every pull request must include an accessible video demonstration, regardless of change type.** Screenshots and written explanations are supplementary and do not replace the video. See [docs/VIDEO_SUBMISSION_GUIDE.md](docs/VIDEO_SUBMISSION_GUIDE.md).
+Complete every section in the pull request template. **External contributors must include an accessible video demonstration for every pull request, regardless of change type.** The verified repository owner and explicitly authorized maintainers are exempt from this video requirement; maintainers may still provide a video when useful. All other testing, documentation, security, and code-quality requirements apply to everyone. Screenshots and written explanations do not replace a required video. See [docs/VIDEO_SUBMISSION_GUIDE.md](docs/VIDEO_SUBMISSION_GUIDE.md).
 
 Respond to review comments with follow-up commits or a rebased branch; do not force-push unless a maintainer asks and the branch is safe to rewrite. Re-run affected checks after revisions. A maintainer reviews and merges accepted PRs; contributors should not merge their own PR unless a repository maintainer explicitly directs them to do so. Large architectural changes and major redesigns should have an agreed issue before coding.
 
 ## AI-assisted work
 
-AI assistance is permitted. Contributors are responsible for every submitted line: understand it, verify behavior and APIs, run relevant checks, remove hallucinated interfaces and unnecessary dependencies, disclose substantial assistance, and be able to explain and maintain the change. An agent's statement that tests passed is not evidence. The required video must be a genuine recording of the submitted implementation.
+AI assistance is permitted. Contributors are responsible for every submitted line: understand it, verify behavior and APIs, run relevant checks, remove hallucinated interfaces and unnecessary dependencies, disclose substantial assistance, and be able to explain and maintain the change. An agent's statement that tests passed is not evidence. When required, the video must be a genuine recording of the submitted implementation. Video exemptions are determined from GitHub identity and repository permissions by CI, never from pull request text or labels.
 
 ## License and conduct
 

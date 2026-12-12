@@ -30,11 +30,12 @@ REQUIRED_ACKNOWLEDGMENTS = (
     "i have performed applicable testing and listed actual results.",
     "i have reviewed my own changes.",
     "i have checked for security and privacy concerns.",
-    "i have attached the mandatory demonstration video.",
+    "i have attached the required demonstration video, or i am exempt as verified by repository permissions.",
     "my video is accessible to maintainers.",
     "my changes do not contain sensitive information.",
 )
-VIDEO_LINE = re.compile(r"^\s*Video URL:\s*(https?://\S+)\s*$", re.IGNORECASE | re.MULTILINE)
+VIDEO_LINE = re.compile(r"^[ \t]*Video URL:[ \t]*(https?://\S+)[ \t]*$", re.IGNORECASE | re.MULTILINE)
+VIDEO_FIELD = re.compile(r"^[ \t]*Video URL:[ \t]*\S", re.IGNORECASE | re.MULTILINE)
 HEADING = re.compile(r"^#{1,6}\s+(.+?)\s*#*\s*$", re.MULTILINE)
 COMMENTS = re.compile(r"<!--.*?-->", re.DOTALL)
 PLACEHOLDER = re.compile(
@@ -60,6 +61,11 @@ VIDEO_HOSTS = {
     "streamable.com",
     "www.streamable.com",
 }
+OWNER_LOGIN = "ershubhamkrsahu"
+VIDEO_ACKNOWLEDGMENTS = (
+    "i have attached the required demonstration video, or i am exempt as verified by repository permissions.",
+    "my video is accessible to maintainers.",
+)
 
 
 def section_map(body: str) -> dict[str, str]:
@@ -98,7 +104,23 @@ def validate_video_url(url: str) -> str | None:
     return None
 
 
-def validate(title: str, body: str) -> list[str]:
+def video_exempt(login: str, author_association: str, permission: str) -> bool:
+    login = login.lower()
+    association = author_association.upper()
+    permission = permission.lower()
+    if login == OWNER_LOGIN:
+        return association == "OWNER" and permission == "admin"
+    return permission in {"admin", "maintain"}
+
+
+def validate(
+    title: str,
+    body: str,
+    *,
+    author_login: str = "",
+    author_association: str = "",
+    permission: str = "",
+) -> list[str]:
     errors: list[str] = []
     normalized_title = title.strip()
     if len(normalized_title) < 12 or normalized_title.lower() in {"update", "changes", "wip", "draft", "test"}:
@@ -139,11 +161,19 @@ def validate(title: str, body: str) -> list[str]:
             errors.append(f"Complete the Environment field: {field}.")
 
     lower_body = body.lower()
-    for acknowledgment in REQUIRED_ACKNOWLEDGMENTS:
+    exempt = video_exempt(author_login, author_association, permission)
+    acknowledgments = REQUIRED_ACKNOWLEDGMENTS
+    if exempt:
+        acknowledgments = tuple(item for item in acknowledgments if item not in VIDEO_ACKNOWLEDGMENTS)
+    for acknowledgment in acknowledgments:
         if not re.search(r"^\s*-\s*\[x\]\s+" + re.escape(acknowledgment), lower_body, re.MULTILINE):
             errors.append(f"Required contributor acknowledgment is unchecked: {acknowledgment}")
 
     urls = VIDEO_LINE.findall(body)
+    if exempt and not urls:
+        if VIDEO_FIELD.search(body):
+            errors.append("A supplied video must use a machine-readable HTTPS URL.")
+        return errors
     if len(urls) != 1:
         errors.append("Provide exactly one machine-readable `Video URL: https://...` line.")
     elif error := validate_video_url(urls[0].rstrip("`>")):
@@ -154,14 +184,27 @@ def validate(title: str, body: str) -> list[str]:
 def main() -> int:
     title = os.environ.get("PR_TITLE", "")
     body = os.environ.get("PR_BODY", "")
-    errors = validate(title, body)
+    errors = validate(
+        title,
+        body,
+        author_login=os.environ.get("PR_AUTHOR", ""),
+        author_association=os.environ.get("PR_AUTHOR_ASSOCIATION", ""),
+        permission=os.environ.get("PR_AUTHOR_PERMISSION", ""),
+    )
     if errors:
         print("Pull request description needs attention:", file=sys.stderr)
         for error in errors:
             print(f"- {error}", file=sys.stderr)
         return 1
-    print("Pull request description structure and video URL format are valid.")
-    print("Maintainers must still verify the video is accessible, genuine, relevant, and shows this revision.")
+    if video_exempt(
+        os.environ.get("PR_AUTHOR", ""),
+        os.environ.get("PR_AUTHOR_ASSOCIATION", ""),
+        os.environ.get("PR_AUTHOR_PERMISSION", ""),
+    ):
+        print("Pull request description is valid; trusted repository permission exempts its author from the video requirement.")
+    else:
+        print("Pull request description structure and video URL format are valid.")
+        print("Maintainers must still verify the video is accessible, genuine, relevant, and shows this revision.")
     return 0
 
 

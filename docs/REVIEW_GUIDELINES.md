@@ -12,11 +12,11 @@ Reviewers should evaluate the change against the issue and current browser behav
 - **Performance:** reproducible workloads and measurements for material claims; do not infer gains from a successful build.
 - **Accessibility and visual consistency:** keyboard/focus behavior, labels, contrast, reduced motion, themes, and consistency with the current interface.
 - **Tests and docs:** relevant tests actually run, limitations recorded, and docs reflect the implementation.
-- **Mandatory video:** accessible, genuine, relevant to this exact submitted revision, and sufficient to demonstrate the changes. Screenshots do not substitute.
+- **Video requirement:** external contributors must provide an accessible, genuine video relevant to this exact submitted revision. The verified repository owner and explicitly authorized maintainers are exempt and may provide one voluntarily. Screenshots do not substitute when a video is required.
 
 ## Do not merge when
 
-- The mandatory video is missing, inaccessible, or does not demonstrate the submitted change.
+- An external contributor's required video is missing, inaccessible, or does not demonstrate the submitted change.
 - Required validation fails or unresolved regressions/security/privacy concerns remain.
 - A dependency is unnecessary, a security boundary was weakened without review, or stored data compatibility is unexplained.
 - Significant architecture concerns, unresolved review comments, or required approval remain.

@@ -1,6 +1,8 @@
 # Pull request video guide
 
-Every pull request must include an accessible, genuine video demonstrating or explaining the submitted change. This applies to UI/UX, features, bug fixes, performance, architecture, security, documentation, build/packaging, testing, and dependency changes. Screenshots and prose are useful supporting material, but never replace video.
+External contributors must include an accessible, genuine video demonstrating or explaining the submitted change in every pull request. This applies to UI/UX, features, bug fixes, performance, architecture, security, documentation, build/packaging, testing, and dependency changes. The verified repository owner and explicitly authorized maintainers are exempt from this video requirement; maintainers may provide a video voluntarily. Every other testing, documentation, security, and code-quality requirement remains mandatory for everyone. Screenshots and prose are useful supporting material, but never replace a required video.
+
+CI determines exemptions using the pull request author's GitHub identity plus the repository's permission API. Claims in the pull request body, checkboxes, and labels do not grant an exemption.
 
 ## Recording
 
@@ -18,7 +20,7 @@ Every pull request must include an accessible, genuine video demonstrating or ex
 
 Attach the recording using GitHub's supported issue/PR video upload, or link an accessible video host such as YouTube, Vimeo, Loom, or a direct MP4/WebM/MOV URL. Check that reviewers can open the link without your account. Do not commit large recordings to Git history.
 
-Before sharing, inspect the entire recording for passwords, API keys, tokens, SSH material, personal browsing history, cookies, private profile data, names/paths you do not wish to publish, and unrelated notifications. Re-record if sensitive data appears; blurring is acceptable only if the protected content cannot be recovered from the video. Use private maintainer review for security-sensitive demonstrations when public recording would disclose exploit details; the private video is still required.
+Before sharing, inspect the entire recording for passwords, API keys, tokens, SSH material, personal browsing history, cookies, private profile data, names/paths you do not wish to publish, and unrelated notifications. Re-record if sensitive data appears; blurring is acceptable only if the protected content cannot be recovered from the video. Use private maintainer review for security-sensitive demonstrations when public recording would disclose exploit details; the video remains required for external contributors.
 
 In the PR template, include a plain machine-readable line:
 
