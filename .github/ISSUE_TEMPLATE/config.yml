@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security vulnerability reporting
+    url: https://github.com/ershubhamkrsahu/lumen-browser/security/advisories/new
+    about: Report vulnerabilities privately. Do not include exploit details in public issues.
+  - name: Contribution and development guidance
+    url: https://github.com/ershubhamkrsahu/lumen-browser/blob/main/CONTRIBUTING.md
+    about: Read the contribution, build, and pull request guidance.

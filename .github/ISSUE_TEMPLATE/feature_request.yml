@@ -1,0 +1,57 @@
+name: Feature request
+description: Propose a user need and discuss a possible feature.
+title: "[Feature]: "
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: "Search existing issues first. Discuss major architecture changes and major UI redesigns before implementation."
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem statement
+      description: What user problem or limitation should be addressed?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed feature
+    validations:
+      required: true
+  - type: textarea
+    id: use-cases
+    attributes:
+      label: Use cases
+    validations:
+      required: true
+  - type: textarea
+    id: benefits
+    attributes:
+      label: Expected benefits
+    validations:
+      required: false
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+    validations:
+      required: false
+  - type: textarea
+    id: architecture
+    attributes:
+      label: Architectural considerations
+    validations:
+      required: false
+  - type: textarea
+    id: performance
+    attributes:
+      label: Performance considerations
+    validations:
+      required: false
+  - type: textarea
+    id: security
+    attributes:
+      label: Security and privacy considerations
+    validations:
+      required: false

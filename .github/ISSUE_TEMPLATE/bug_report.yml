@@ -1,0 +1,97 @@
+name: Bug report
+description: Report reproducible incorrect behavior in Lumen Browser.
+title: "[Bug]: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "Please search existing issues first. Do not include passwords, tokens, personal browsing data, or sensitive logs. Report security vulnerabilities privately using SECURITY.md."
+  - type: textarea
+    id: description
+    attributes:
+      label: Bug description
+      description: What happened?
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Reproduction steps
+      placeholder: "1. Open...\n2. Select...\n3. Observe..."
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Lumen version
+      placeholder: "0.0.5 or commit hash"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Linux distribution and version
+    validations:
+      required: true
+  - type: input
+    id: desktop
+    attributes:
+      label: Desktop environment and version
+    validations:
+      required: false
+  - type: dropdown
+    id: display-server
+    attributes:
+      label: Display server
+      options:
+        - Wayland
+        - X11
+        - Other
+        - Unknown
+    validations:
+      required: true
+  - type: input
+    id: gtk
+    attributes:
+      label: GTK version
+    validations:
+      required: false
+  - type: input
+    id: webkit
+    attributes:
+      label: WebKitGTK version
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs
+      description: Redact credentials, profile paths, URLs, and personal data before posting.
+      render: shell
+    validations:
+      required: false
+  - type: textarea
+    id: media
+    attributes:
+      label: Screenshot or reproduction video
+      description: Optional supporting media; never use public media for private profile data.
+    validations:
+      required: false
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+    validations:
+      required: false

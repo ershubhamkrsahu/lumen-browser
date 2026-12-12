@@ -106,6 +106,10 @@ bun run build
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for review and acceptance criteria.
 
+## Contributing
+
+Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md), the [development guide](docs/DEVELOPMENT.md), and the [contribution workflow](docs/CONTRIBUTION_WORKFLOW.md) before making changes. Report bugs and proposals through [GitHub Issues](https://github.com/ershubhamkrsahu/lumen-browser/issues), follow the [review guidelines](docs/REVIEW_GUIDELINES.md), and observe the [Code of Conduct](CODE_OF_CONDUCT.md), [security policy](SECURITY.md), and [support guidance](SUPPORT.md). **External contributors must include an accessible video demonstration with every pull request.** The verified repository owner and explicitly authorized maintainers are exempt from this video requirement; all other contribution requirements still apply to them. Screenshots are not a substitute when a video is required. See the [video submission guide](docs/VIDEO_SUBMISSION_GUIDE.md).
+
 ## Security and current limits
 
 - The project is a prototype, not a production-ready browser recommendation.
