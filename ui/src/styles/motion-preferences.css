@@ -1,0 +1,9 @@
+/* Motion preferences also cover feature-level transitions. */
+@media (prefers-reduced-motion: reduce) {
+  .native-sidebar,
+  .native-sidebar *,
+  .native-toolbar,
+  .sidebar {
+    transition: none !important;
+  }
+}
